@@ -40,6 +40,8 @@ Then visit `http://localhost:8000`.
 - Section data stored in localStorage with key pattern `ytlooper_sections_{VIDEO_ID}`
 - HTML escaping required for any user-provided text rendered to DOM
 - Keyboard shortcuts are ignored when user is focused on input/textarea elements
+- **App version**: shown next to the logo (`.app-version` in `index.html`, semver). Bump minor for features, patch for fixes
+- Song library (title, status, last opened) stored in localStorage key `ytlooper_library`; ideas in `ytlooper_ideas`
 - **Cache busting**: When modifying `app.js` or `style.css`, always bump the `?v=N` query parameter on their `<script>`/`<link>` tags in `index.html` to avoid stale browser caches
 
 ## Key Architecture
@@ -72,6 +74,7 @@ Then visit `http://localhost:8000`.
 - [ ] add light theme
     - [ ] add color scheme customization?
 - [ ] additon of play stats?
+    - [ ] playlist stats: number of sections completed (at full speed) per song
 - [x] add license 
 
 

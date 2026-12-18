@@ -12,6 +12,9 @@
   const SHARE_URL_WARN_LENGTH = 2000;
   const TOAST_DURATION_MS = 3000;
   const IDEAS_STORAGE_KEY = 'ytlooper_ideas';
+  // Per-video metadata: { [videoId]: { title, status, lastOpened } }
+  const LIBRARY_STORAGE_KEY = 'ytlooper_library';
+  const STATUS_LABELS = { learn: 'To learn', wip: 'WIP', done: 'Done' };
   const DEFAULT_DOC_TITLE = document.title;
 
   // ---- State ----
@@ -67,6 +70,9 @@
 
   // Ideas notepad state
   let ideas = [];
+
+  // Song library state
+  let libraryFilter = 'all';
 
   // ---- DOM References ----
   const urlInput = document.getElementById('url-input');
@@ -139,6 +145,14 @@
   const shareReplaceBtn = document.getElementById('share-replace-btn');
   const shareCancelBtn = document.getElementById('share-cancel-btn');
   const videoTitleEl = document.getElementById('video-title');
+  const videoTitleRow = document.getElementById('video-title-row');
+  const videoStatusSelect = document.getElementById('video-status-select');
+  const libraryBtn = document.getElementById('library-btn');
+  const libraryModal = document.getElementById('library-modal');
+  const closeLibraryBtn = document.getElementById('close-library-btn');
+  const libraryFilters = document.getElementById('library-filters');
+  const libraryList = document.getElementById('library-list');
+  const noLibraryMsg = document.getElementById('no-library-msg');
   const overviewTrack = document.getElementById('overview-track');
   const overviewLoopRegion = document.getElementById('overview-loop-region');
   const overviewPlayhead = document.getElementById('overview-playhead');
@@ -196,6 +210,11 @@
     zoomStart = 0;
     zoomEnd = 0;
     clearVideoTitle();
+    var entry = updateLibraryEntry(videoId, { lastOpened: Date.now() });
+    // Until the real title arrives, show the saved title (or the ID)
+    videoTitleEl.textContent = entry.title || videoId;
+    videoStatusSelect.value = entry.status;
+    videoTitleRow.hidden = false;
 
     // Update URL hash
     history.replaceState(null, '', '#' + videoId);
@@ -314,14 +333,16 @@
     titleShownForId = currentVideoId;
     videoTitleEl.textContent = data.title;
     videoTitleEl.title = data.title;
-    videoTitleEl.hidden = false;
+    videoTitleRow.hidden = false;
     document.title = 'YTLEx - ' + data.title;
+    updateLibraryEntry(currentVideoId, { title: data.title });
   }
 
   function clearVideoTitle() {
     titleShownForId = null;
     videoTitleEl.textContent = '';
-    videoTitleEl.hidden = true;
+    videoTitleEl.title = '';
+    videoTitleRow.hidden = true;
     document.title = DEFAULT_DOC_TITLE;
   }
 
@@ -1205,6 +1226,10 @@
       case '?':
         toggleShortcutsModal();
         break;
+      case 'p':
+      case 'P':
+        openLibraryModal();
+        break;
       case 'i':
       case 'I':
         e.preventDefault(); // keep the 'i' out of the idea textarea
@@ -1536,6 +1561,158 @@
 
   function cancelSharedSections() {
     shareModal.hidden = true;
+  }
+
+  // ---- Song Library ----
+
+  function loadLibrary() {
+    try {
+      var data = JSON.parse(localStorage.getItem(LIBRARY_STORAGE_KEY));
+      return (data && typeof data === 'object' && !Array.isArray(data)) ? data : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveLibrary(lib) {
+    try {
+      localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(lib));
+    } catch (e) {
+      // localStorage may be full or unavailable
+    }
+  }
+
+  // Merge fields into a video's library entry (creating it if needed); returns the entry
+  function updateLibraryEntry(videoId, patch) {
+    var lib = loadLibrary();
+    var entry = lib[videoId] || { title: '', status: 'learn', lastOpened: 0 };
+    Object.keys(patch).forEach(function (k) { entry[k] = patch[k]; });
+    if (!STATUS_LABELS[entry.status]) entry.status = 'learn';
+    lib[videoId] = entry;
+    saveLibrary(lib);
+    return entry;
+  }
+
+  function countSavedSections(videoId) {
+    try {
+      var data = JSON.parse(localStorage.getItem(STORAGE_PREFIX + videoId));
+      return Array.isArray(data) ? data.length : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  // All videos known on this device: library entries plus any older
+  // section data saved before the library existed (no title/status yet)
+  function getLibraryItems() {
+    var lib = loadLibrary();
+    var ids = Object.keys(lib);
+    for (var i = 0; i < localStorage.length; i++) {
+      var key = localStorage.key(i);
+      if (key && key.indexOf(STORAGE_PREFIX) === 0) {
+        var id = key.slice(STORAGE_PREFIX.length);
+        if (ids.indexOf(id) === -1) ids.push(id);
+      }
+    }
+    return ids.map(function (id) {
+      var e = lib[id] || {};
+      return {
+        id: id,
+        title: e.title || '',
+        status: STATUS_LABELS[e.status] ? e.status : 'learn',
+        lastOpened: e.lastOpened || 0,
+        sectionCount: countSavedSections(id)
+      };
+    });
+  }
+
+  function renderLibrary() {
+    var items = getLibraryItems()
+      .filter(function (it) { return libraryFilter === 'all' || it.status === libraryFilter; })
+      .sort(function (a, b) {
+        if (b.lastOpened !== a.lastOpened) return b.lastOpened - a.lastOpened;
+        return (a.title || a.id).localeCompare(b.title || b.id);
+      });
+
+    libraryList.innerHTML = '';
+    noLibraryMsg.style.display = items.length ? 'none' : '';
+    noLibraryMsg.textContent = libraryFilter === 'all'
+      ? 'No songs on this device yet.'
+      : 'No songs marked "' + STATUS_LABELS[libraryFilter] + '".';
+
+    items.forEach(function (it) {
+      var li = document.createElement('li');
+      li.className = 'library-item' + (it.id === currentVideoId ? ' current' : '');
+      var meta = it.sectionCount + (it.sectionCount === 1 ? ' section' : ' sections') +
+        (it.lastOpened ? ' \u00b7 opened ' + formatIdeaDate(it.lastOpened) : '');
+      li.innerHTML =
+        '<button class="library-open-btn" title="Open this video">' +
+          '<span class="library-title">' + escapeHtml(it.title || it.id) + '</span>' +
+          '<span class="library-meta">' + escapeHtml(meta) + '</span>' +
+        '</button>' +
+        '<select class="status-select" title="Song status">' +
+          Object.keys(STATUS_LABELS).map(function (k) {
+            return '<option value="' + k + '"' + (k === it.status ? ' selected' : '') + '>' + STATUS_LABELS[k] + '</option>';
+          }).join('') +
+        '</select>' +
+        '<button class="idea-delete-btn" title="Delete saved data for this video">&times;</button>';
+
+      li.querySelector('.library-open-btn').addEventListener('click', function () {
+        closeLibraryModal();
+        urlInput.value = 'https://www.youtube.com/watch?v=' + it.id;
+        loadVideo(it.id);
+      });
+
+      li.querySelector('.status-select').addEventListener('change', function (e) {
+        updateLibraryEntry(it.id, { status: e.target.value });
+        if (it.id === currentVideoId) videoStatusSelect.value = e.target.value;
+        if (libraryFilter !== 'all') renderLibrary();
+      });
+
+      li.querySelector('.idea-delete-btn').addEventListener('click', function () {
+        var name = it.title || it.id;
+        if (!confirm('Delete all saved sections and the status for "' + name + '" from this device?')) return;
+        var lib = loadLibrary();
+        delete lib[it.id];
+        saveLibrary(lib);
+        try { localStorage.removeItem(STORAGE_PREFIX + it.id); } catch (err) { /* ignore */ }
+        if (it.id === currentVideoId) {
+          sections = [];
+          activeSectionId = null;
+          renderSectionList();
+        }
+        renderLibrary();
+      });
+
+      libraryList.appendChild(li);
+    });
+  }
+
+  function openLibraryModal() {
+    renderLibrary();
+    libraryModal.hidden = false;
+  }
+
+  function closeLibraryModal() {
+    libraryModal.hidden = true;
+  }
+
+  function initLibrary() {
+    libraryBtn.addEventListener('click', openLibraryModal);
+    closeLibraryBtn.addEventListener('click', closeLibraryModal);
+    libraryModal.querySelector('.modal-backdrop').addEventListener('click', closeLibraryModal);
+    libraryFilters.addEventListener('click', function (e) {
+      var chip = e.target.closest('.filter-chip');
+      if (!chip) return;
+      libraryFilter = chip.dataset.filter;
+      libraryFilters.querySelectorAll('.filter-chip').forEach(function (c) {
+        c.classList.toggle('active', c === chip);
+      });
+      renderLibrary();
+    });
+    videoStatusSelect.addEventListener('change', function () {
+      if (currentVideoId) updateLibraryEntry(currentVideoId, { status: videoStatusSelect.value });
+    });
   }
 
   // ---- Ideas Notepad ----
@@ -1870,6 +2047,9 @@
         if (!ideasModal.hidden) {
           closeIdeasModal();
         }
+        if (!libraryModal.hidden) {
+          closeLibraryModal();
+        }
         if (!shortcutsModal.hidden) {
           shortcutsModal.hidden = true;
         }
@@ -1943,8 +2123,9 @@
     document.addEventListener('fullscreenchange', onFullscreenChange);
     document.addEventListener('webkitfullscreenchange', onFullscreenChange);
 
-    // Ideas notepad
+    // Ideas notepad and song library
     initIdeas();
+    initLibrary();
 
     // Load from URL hash if present
     loadFromHash();
