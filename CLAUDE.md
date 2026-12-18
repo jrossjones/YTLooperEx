@@ -15,7 +15,9 @@ index.html          — Page structure, YouTube API script loader
 style.css           — Dark theme, responsive layout, timeline/playlist styles
 app.js              — All application logic (player, looping, playlist, shortcuts)
 lz-string.min.js    — Vendored LZString compression library (MIT) for share links
-tuner.js            — Guitar tuner (Web Audio API, autocorrelation pitch detection)
+tuner.js            — Guitar tuner (Web Audio API, analysis loop, diagnostics panel, device test)
+pitch.js            — Pitch detectors (MPM default, YIN, legacy AMDF) — pure functions, shared with tests
+tuner-test.html     — Synthetic-signal detector tests (open in browser; ?autorun)
 tuner-notes.md      — Tuner implementation notes, limitations, and alternatives
 manifest.webmanifest — PWA manifest (installable/standalone app; .webmanifest because .gitignore excludes *.json)
 icons/              — App icons (192/512 PNG, apple-touch-icon)
@@ -39,10 +41,10 @@ Then visit `http://localhost:8000`.
 - All DOM references cached at initialization, not queried repeatedly
 - Section data stored in localStorage with key pattern `ytlooper_sections_{VIDEO_ID}`
 - HTML escaping required for any user-provided text rendered to DOM
-- Keyboard shortcuts are ignored when user is focused on input/textarea elements
+- Keyboard shortcuts are ignored when user is focused on input/textarea/select elements
 - **App version**: shown next to the logo (`.app-version` in `index.html`, semver). Bump minor for features, patch for fixes
 - Song library (title, status, last opened) stored in localStorage key `ytlooper_library`; ideas in `ytlooper_ideas`
-- **Cache busting**: When modifying `app.js` or `style.css`, always bump the `?v=N` query parameter on their `<script>`/`<link>` tags in `index.html` to avoid stale browser caches
+- **Cache busting**: When modifying `app.js`, `style.css`, `tuner.js` or `pitch.js`, always bump the `?v=N` query parameter on their `<script>`/`<link>` tags in `index.html` to avoid stale browser caches
 
 ## Key Architecture
 
@@ -92,6 +94,8 @@ Then visit `http://localhost:8000`.
     - [ ] add waterfall display: spectrogram of detected frequency over a short time window, with the frequency axis aligned to the target string notes (E2, A2, D3, G3, B3, E4)
     - [ ] investigate tuning multiple strings at once (polyphonic; current autocorrelation detector is single-note only, would need an FFT-based approach)
     - [ ] reliability: tuner doesn't always react. Add an on-page diagnostics/test mode to collect on-device performance feedback (e.g. input level, detection rate, confidence, sample rate, device/browser), exportable for analysis
+        - [x] v1.2.0: MPM/YIN detectors, browser audio processing off, diagnostics panel + device test, tuner-test.html (see tuner-notes.md)
+        - [ ] run device test on phone + guitar, review report, pick final default detector, remove legacy AMDF
 - [ ] Investigate metronome
 - [ ] Second tab with warm-up 
 - [ ] count in

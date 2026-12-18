@@ -1461,6 +1461,182 @@ kbd {
   min-height: 1.3em;
 }
 
+/* Dim the reading when no pitch has been detected recently */
+.tuner-body.stale .tuner-note,
+.tuner-body.stale .tuner-frequency,
+.tuner-body.stale .tuner-cents,
+.tuner-body.stale .tuner-gauge-indicator {
+  opacity: 0.35;
+  transition: opacity 0.3s;
+}
+
+/* ---- Tuner Diagnostics ---- */
+
+.tuner-diag-toggle {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  cursor: pointer;
+  padding: 0.2rem 0.4rem;
+}
+
+.tuner-diag-toggle:hover {
+  color: var(--text-secondary);
+}
+
+.tuner-diag {
+  border-top: 1px solid var(--border-color);
+  margin-top: 0.5rem;
+  padding-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  font-size: 0.8rem;
+}
+
+.tuner-diag[hidden] {
+  display: none;
+}
+
+.diag-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  color: var(--text-secondary);
+}
+
+.diag-controls label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.diag-level {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.diag-level-track {
+  position: relative;
+  flex: 1;
+  height: 8px;
+  background: var(--track-bg);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.diag-level-bar {
+  height: 100%;
+  width: 0;
+  background: var(--success);
+}
+
+.diag-level-bar.below-gate {
+  background: var(--text-muted);
+}
+
+.diag-gate-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--dirty);
+}
+
+.diag-level-text {
+  min-width: 5.5em;
+  text-align: right;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.diag-info {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.15rem 1rem;
+}
+
+.diag-info div {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.diag-info span,
+.diag-muted {
+  color: var(--text-muted);
+}
+
+.diag-muted {
+  font-size: 0.75rem;
+}
+
+.diag-span {
+  grid-column: 1 / -1;
+}
+
+.diag-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.diag-table th,
+.diag-table td {
+  padding: 0.2rem 0.3rem;
+  border-bottom: 1px solid var(--border-color);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.diag-table th:first-child,
+.diag-table td:first-child {
+  text-align: left;
+}
+
+.diag-table th {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.diag-table tr.selected td {
+  color: var(--info);
+}
+
+.diag-sub {
+  display: block;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+}
+
+.diag-scroll {
+  overflow-x: auto;
+}
+
+.diag-test {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+
+.diag-test-status {
+  min-height: 1.3em;
+  color: var(--text-secondary);
+}
+
+.diag-rec {
+  color: var(--accent);
+}
+
+.diag-export {
+  display: flex;
+  gap: 0.4rem;
+}
+
 /* ---- Responsive ---- */
 
 @media (max-width: 600px) {

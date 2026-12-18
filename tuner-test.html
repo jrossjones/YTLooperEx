@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>YTLEx - Tuner Detector Tests</title>
+  <style>
+    body { font-family: -apple-system, 'Segoe UI', Roboto, sans-serif; background: #0f0f0f; color: #e0e0e0; margin: 0; padding: 1rem; font-size: 14px; }
+    h1 { font-size: 1.2rem; color: #e63946; margin: 0 0 0.25rem; }
+    h2 { font-size: 1rem; margin: 1.25rem 0 0.4rem; }
+    p { color: #a0a0a0; margin: 0.25rem 0 0.75rem; }
+    button { background: #e63946; color: #fff; border: 0; border-radius: 6px; padding: 0.5rem 1rem; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: 0.5; }
+    table { border-collapse: collapse; margin: 0.25rem 0; font-variant-numeric: tabular-nums; }
+    th, td { border-bottom: 1px solid #2a2a3e; padding: 0.25rem 0.6rem; text-align: right; }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: #a0a0a0; font-weight: 600; }
+    .good { color: #4caf50; } .mid { color: #ff9800; } .bad { color: #e63946; }
+    .pass { color: #4caf50; font-weight: 700; } .fail { color: #e63946; font-weight: 700; }
+    #status { margin-left: 0.75rem; color: #a0a0a0; }
+    details { margin-top: 0.75rem; }
+    pre { white-space: pre-wrap; font-size: 12px; color: #a0a0a0; }
+    .scroll { overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>Tuner detector tests</h1>
+  <p>Generates synthetic guitar notes (known frequency) and checks each pitch detector in <code>pitch.js</code>.
+     A case passes when the detected pitch is within ±3 cents of the true pitch. Runs entirely in this browser.</p>
+  <button id="run-btn">Run tests</button><span id="status"></span>
+  <div id="output"></div>
+  <pre id="results-json" hidden></pre>
+
+  <script src="pitch.js?v=1"></script>
+  <script>
+  (function () {
+    'use strict';
+
+    var P = window.YTLPitch;
+    var DETECTORS = Object.keys(P.detectors);
+    var BUFFER_SIZE = 4096;
+    var PASS_CENTS = 3;
+
+    var STRINGS = [
+      { name: 'E2', freq: 82.41 }, { name: 'A2', freq: 110.00 }, { name: 'D3', freq: 146.83 },
+      { name: 'G3', freq: 196.00 }, { name: 'B3', freq: 246.94 }, { name: 'E4', freq: 329.63 }
+    ];
+    var OFFSETS = [-25, 0, 25];                   // cents detune from the string's target
+    var AMPLITUDES = [0.003, 0.01, 0.05, 0.2, 0.8]; // peak level (1.0 = full scale)
+    var PROFILES = {
+      'sine': [1],
+      'guitar': [1, 0.7, 0.5, 0.35, 0.25, 0.15],
+      'weak fundamental': [0.25, 1, 0.7, 0.5, 0.3, 0.2]
+    };
+    var NOISE = { 'clean': null, 'SNR 20 dB': 20, 'SNR 10 dB': 10 };
+    var SAMPLE_RATES = [48000, 44100];
+
+    // Deterministic PRNG so runs are reproducible
+    function mulberry32(seed) {
+      return function () {
+        seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+        var t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+        t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+      };
+    }
+
+    function synth(freq, sampleRate, profile, amplitude, snrDb, rand) {
+      var buf = new Float32Array(BUFFER_SIZE);
+      var phases = profile.map(function () { return rand() * 2 * Math.PI; });
+      for (var i = 0; i < BUFFER_SIZE; i++) {
+        var t = i / sampleRate, s = 0;
+        for (var h = 0; h < profile.length; h++) {
+          s += profile[h] * Math.sin(2 * Math.PI * freq * (h + 1) * t + phases[h]);
+        }
+        buf[i] = s;
+      }
+      // Normalise to requested peak
+      var peak = 0;
+      for (i = 0; i < BUFFER_SIZE; i++) peak = Math.max(peak, Math.abs(buf[i]));
+      var gain = amplitude / peak;
+      for (i = 0; i < BUFFER_SIZE; i++) buf[i] *= gain;
+      if (snrDb !== null) {
+        var sigRms = P.rms(buf);
+        var noiseRms = sigRms / Math.pow(10, snrDb / 20);
+        var uniformToRms = Math.sqrt(3); // uniform(-1,1) has RMS 1/sqrt(3)
+        for (i = 0; i < BUFFER_SIZE; i++) buf[i] += (rand() * 2 - 1) * noiseRms * uniformToRms;
+      }
+      return buf;
+    }
+
+    function classify(detected, truth) {
+      if (detected <= 0 || !isFinite(detected)) return { kind: 'miss', err: null };
+      var err = P.centsBetween(detected, truth);
+      if (Math.abs(err) <= PASS_CENTS) return { kind: 'pass', err: err };
+      if (Math.abs(err) <= 50) return { kind: 'inaccurate', err: err };
+      return { kind: 'wrong note', err: err };
+    }
+
+    function buildCases() {
+      var cases = [];
+      SAMPLE_RATES.forEach(function (sr) {
+        STRINGS.forEach(function (str) {
+          OFFSETS.forEach(function (off) {
+            Object.keys(PROFILES).forEach(function (prof) {
+              AMPLITUDES.forEach(function (amp) {
+                Object.keys(NOISE).forEach(function (noise) {
+                  cases.push({ sr: sr, string: str.name, offset: off, freq: str.freq * Math.pow(2, off / 1200),
+                    profile: prof, amp: amp, noise: noise });
+                });
+              });
+            });
+          });
+        });
+      });
+      return cases;
+    }
+
+    function emptyStats() { return { n: 0, pass: 0, miss: 0, inaccurate: 0, 'wrong note': 0, absErrSum: 0, errN: 0, ms: 0 }; }
+
+    function add(stats, res, ms) {
+      stats.n++; stats[res.kind]++; stats.ms += ms;
+      if (res.kind === 'pass' || res.kind === 'inaccurate') { stats.absErrSum += Math.abs(res.err); stats.errN++; }
+    }
+
+    function pct(a, b) { return b ? (100 * a / b) : 0; }
+    function cls(p) { return p >= 95 ? 'good' : p >= 70 ? 'mid' : 'bad'; }
+
+    function unitTests() {
+      var tests = [
+        [440, 'A4', 0], [82.41, 'E2', 0], [329.63, 'E4', 0], [445, 'A4', 20], [435, 'A4', -20], [261.63, 'C4', 0]
+      ];
+      return tests.map(function (t) {
+        var n = P.frequencyToNote(t[0]);
+        var ok = (n.note + n.octave) === t[1] && Math.abs(n.cents - t[2]) <= 1;
+        return { input: t[0] + ' Hz', expected: t[1] + ' ' + t[2] + 'c', got: n.note + n.octave + ' ' + n.cents + 'c', ok: ok };
+      });
+    }
+
+    function render(summary, byDim, failures, units, totalCases) {
+      var out = document.getElementById('output');
+      var html = '';
+
+      html += '<h2>frequencyToNote</h2><table><tr><th>Input</th><th>Expected</th><th>Got</th><th></th></tr>';
+      units.forEach(function (u) {
+        html += '<tr><td>' + u.input + '</td><td>' + u.expected + '</td><td>' + u.got + '</td><td class="' + (u.ok ? 'pass">PASS' : 'fail">FAIL') + '</td></tr>';
+      });
+      html += '</table>';
+
+      html += '<h2>Summary (' + totalCases + ' cases per detector)</h2><div class="scroll"><table><tr><th>Detector</th><th>Pass</th><th>Miss</th><th>Wrong note</th><th>Inaccurate</th><th>Mean |err|</th><th>ms/frame</th></tr>';
+      DETECTORS.forEach(function (d) {
+        var s = summary[d], p = pct(s.pass, s.n);
+        html += '<tr><td>' + P.detectorLabels[d] + '</td><td class="' + cls(p) + '">' + p.toFixed(1) + '%</td><td>' + s.miss +
+          '</td><td>' + s['wrong note'] + '</td><td>' + s.inaccurate + '</td><td>' + (s.errN ? (s.absErrSum / s.errN).toFixed(2) + 'c' : '-') +
+          '</td><td>' + (s.ms / s.n).toFixed(2) + '</td></tr>';
+      });
+      html += '</table></div>';
+
+      Object.keys(byDim).forEach(function (dim) {
+        html += '<h2>Pass rate by ' + dim + '</h2><div class="scroll"><table><tr><th>' + dim + '</th>';
+        DETECTORS.forEach(function (d) { html += '<th>' + P.detectorLabels[d] + '</th>'; });
+        html += '</tr>';
+        Object.keys(byDim[dim]).forEach(function (val) {
+          html += '<tr><td>' + val + '</td>';
+          DETECTORS.forEach(function (d) {
+            var s = byDim[dim][val][d], p = pct(s.pass, s.n);
+            html += '<td class="' + cls(p) + '">' + p.toFixed(0) + '%</td>';
+          });
+          html += '</tr>';
+        });
+        html += '</table></div>';
+      });
+
+      DETECTORS.forEach(function (d) {
+        var f = failures[d];
+        html += '<details><summary>' + P.detectorLabels[d] + ' failures (' + f.length + ')</summary><pre>' +
+          f.slice(0, 300).map(function (x) {
+            return x.string + ' ' + (x.offset >= 0 ? '+' : '') + x.offset + 'c, ' + x.profile + ', amp ' + x.amp + ', ' + x.noise + ', ' + x.sr + ' Hz → ' +
+              x.kind + (x.err !== null ? ' (' + x.err.toFixed(1) + 'c)' : '');
+          }).join('\n') + (f.length > 300 ? '\n…' : '') + '</pre></details>';
+      });
+
+      out.innerHTML = html;
+    }
+
+    function run() {
+      var btn = document.getElementById('run-btn');
+      var status = document.getElementById('status');
+      btn.disabled = true;
+
+      var cases = buildCases();
+      var summary = {}, failures = {};
+      var dims = { amplitude: 'amp', string: 'string', profile: 'profile', noise: 'noise', 'sample rate': 'sr' };
+      var byDim = {};
+      Object.keys(dims).forEach(function (dim) { byDim[dim] = {}; });
+      DETECTORS.forEach(function (d) { summary[d] = emptyStats(); failures[d] = []; });
+
+      var rand = mulberry32(12345);
+      var idx = 0;
+
+      function chunk() {
+        var end = Math.min(cases.length, idx + 20);
+        for (; idx < end; idx++) {
+          var c = cases[idx];
+          var buf = synth(c.freq, c.sr, PROFILES[c.profile], c.amp, NOISE[c.noise], rand);
+          DETECTORS.forEach(function (d) {
+            var t0 = performance.now();
+            var r = P.detectors[d](buf, c.sr);
+            var ms = performance.now() - t0;
+            var res = classify(r.freq, c.freq);
+            add(summary[d], res, ms);
+            Object.keys(dims).forEach(function (dim) {
+              var val = String(c[dims[dim]]);
+              byDim[dim][val] = byDim[dim][val] || {};
+              byDim[dim][val][d] = byDim[dim][val][d] || emptyStats();
+              add(byDim[dim][val][d], res, ms);
+            });
+            if (res.kind !== 'pass') {
+              failures[d].push({ string: c.string, offset: c.offset, profile: c.profile, amp: c.amp, noise: c.noise, sr: c.sr, kind: res.kind, err: res.err });
+            }
+          });
+        }
+        status.textContent = idx + ' / ' + cases.length;
+        if (idx < cases.length) {
+          setTimeout(chunk, 0);
+        } else {
+          var units = unitTests();
+          render(summary, byDim, failures, units, cases.length);
+          var compact = {};
+          DETECTORS.forEach(function (d) {
+            var s = summary[d];
+            compact[d] = { passPct: +pct(s.pass, s.n).toFixed(1), miss: s.miss, wrongNote: s['wrong note'], inaccurate: s.inaccurate,
+              meanAbsErr: s.errN ? +(s.absErrSum / s.errN).toFixed(2) : null, msPerFrame: +(s.ms / s.n).toFixed(2) };
+          });
+          var json = document.getElementById('results-json');
+          json.textContent = JSON.stringify({ unitsPassed: units.every(function (u) { return u.ok; }), summary: compact,
+            byAmplitude: Object.keys(byDim.amplitude).reduce(function (o, k) {
+              o[k] = {}; DETECTORS.forEach(function (d) { o[k][d] = +pct(byDim.amplitude[k][d].pass, byDim.amplitude[k][d].n).toFixed(0); }); return o;
+            }, {}),
+            byProfile: Object.keys(byDim.profile).reduce(function (o, k) {
+              o[k] = {}; DETECTORS.forEach(function (d) { o[k][d] = +pct(byDim.profile[k][d].pass, byDim.profile[k][d].n).toFixed(0); }); return o;
+            }, {}),
+            byNoise: Object.keys(byDim.noise).reduce(function (o, k) {
+              o[k] = {}; DETECTORS.forEach(function (d) { o[k][d] = +pct(byDim.noise[k][d].pass, byDim.noise[k][d].n).toFixed(0); }); return o;
+            }, {})
+          });
+          status.textContent = 'Done — ' + cases.length + ' cases per detector';
+          document.title = 'done';
+          btn.disabled = false;
+        }
+      }
+      setTimeout(chunk, 0);
+    }
+
+    document.getElementById('run-btn').addEventListener('click', run);
+    if (/[?&]autorun/.test(location.search)) run();
+  })();
+  </script>
+</body>
+</html>

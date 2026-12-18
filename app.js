@@ -1160,7 +1160,7 @@
 
   function handleKeyboard(e) {
     // Ignore when typing in inputs
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
 
     var key = e.key;
 

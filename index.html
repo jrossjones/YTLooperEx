@@ -9,12 +9,12 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="style.css?v=15">
+  <link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
   <!-- Header -->
   <header class="header">
-    <h1 class="logo">YTLooperEx <span class="app-version">v1.1.0</span></h1>
+    <h1 class="logo">YTLooperEx <span class="app-version">v1.2.0</span></h1>
     <div class="header-actions">
       <button id="library-btn" class="icon-btn" title="My songs (P)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -302,6 +302,40 @@
           </div>
           <div class="tuner-cents" id="tuner-cents"></div>
         </div>
+        <button id="tuner-diag-toggle" class="tuner-diag-toggle">Diagnostics &#9656;</button>
+      </div>
+      <div id="tuner-diag" class="tuner-diag" hidden>
+        <div class="diag-controls">
+          <label>Detector
+            <select id="diag-detector-select" class="status-select"></select>
+          </label>
+          <label class="diag-check">
+            <input type="checkbox" id="diag-processing-checkbox">
+            Browser audio processing
+          </label>
+        </div>
+        <div class="diag-level">
+          <div class="diag-level-track">
+            <div class="diag-level-bar" id="diag-level-bar"></div>
+            <div class="diag-gate-marker" id="diag-gate-marker" title="Silence gate"></div>
+          </div>
+          <span id="diag-level-text" class="diag-level-text">&ndash; dBFS</span>
+        </div>
+        <div id="diag-info" class="diag-info"></div>
+        <table class="diag-table">
+          <thead><tr><th>Detector</th><th>Detect</th><th>Hz</th><th>Clarity</th><th>ms avg/max</th></tr></thead>
+          <tbody id="diag-rates-body"></tbody>
+        </table>
+        <div class="diag-test">
+          <p class="diag-muted">Device test: tune roughly first, then pluck each string when prompted (about 45 s). All detectors are measured on the same audio.</p>
+          <button id="diag-test-btn" class="small-btn primary-btn">Run device test</button>
+          <p id="diag-test-status" class="diag-test-status"></p>
+          <div id="diag-test-results" class="diag-scroll"></div>
+          <div class="diag-export">
+            <button id="diag-copy-btn" class="small-btn">Copy report</button>
+            <button id="diag-download-btn" class="small-btn">Download .json</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -364,7 +398,8 @@
   </div>
 
   <script src="lz-string.min.js"></script>
-  <script src="app.js?v=15"></script>
-  <script src="tuner.js?v=2"></script>
+  <script src="app.js?v=16"></script>
+  <script src="pitch.js?v=1"></script>
+  <script src="tuner.js?v=3"></script>
 </body>
 </html>
