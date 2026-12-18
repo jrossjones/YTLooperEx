@@ -66,6 +66,11 @@ Then visit `http://localhost:8000`.
     - [ ] add ability to move the controls position (drag around?)
 - [x] Add send link
 - [ ] Add store song and playlists
+    - [x] "My Songs" library with To learn / WIP / Done status (v1.1.0)
+    - [ ] sub-playlists / tags (e.g. Fingerstyle, Christmas songs)
+    - [ ] share an entire playlist via URL. Options:
+        - single URL with all songs + sections (LZString) — imports the playlist itself, but long playlists may exceed URL limits (share links already warn at 2000 chars)
+        - copy a list of per-song share links ("Title – URL" per line) — reuses existing share/import, no length issue, but recipient opens each link and playlist name/statuses aren't transferred
 - [ ] Check out features from tux guitar
 - [ ] Add help menu
 - [ ] Add an example demo
@@ -81,10 +86,12 @@ Then visit `http://localhost:8000`.
 ### Advanced 
 - [ ] Add wasm note detection?
 - [x] Add tuner?
-    - [ ] add instrument selection
+    - [ ] add instrument selection (e.g. guitar, bass, ukulele, alternate tunings)
     - [ ] add adjustment for center tuning
     - [ ] add headstock 
-    - [ ] add waterfall display
+    - [ ] add waterfall display: spectrogram of detected frequency over a short time window, with the frequency axis aligned to the target string notes (E2, A2, D3, G3, B3, E4)
+    - [ ] investigate tuning multiple strings at once (polyphonic; current autocorrelation detector is single-note only, would need an FFT-based approach)
+    - [ ] reliability: tuner doesn't always react. Add an on-page diagnostics/test mode to collect on-device performance feedback (e.g. input level, detection rate, confidence, sample rate, device/browser), exportable for analysis
 - [ ] Investigate metronome
 - [ ] Second tab with warm-up 
 - [ ] count in
