@@ -87,6 +87,22 @@ body {
   padding: 1rem 1.5rem 3rem;
 }
 
+/* ---- Video Title ---- */
+
+.video-title {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 0.5rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.video-title[hidden] {
+  display: none;
+}
+
 /* ---- URL Input ---- */
 
 .url-input-area {
@@ -510,6 +526,10 @@ body {
   background: #ffb74d;
 }
 
+.timeline-handle.offscreen {
+  opacity: 0.4;
+}
+
 .timeline-loop-region.dirty {
   background: rgba(255, 152, 0, 0.25);
 }
@@ -524,6 +544,69 @@ body {
   height: 14px;
   background: rgba(255, 255, 255, 0.5);
   border-radius: 1px;
+}
+
+/* ---- Overview Bar (pan zoomed timeline) ---- */
+
+.overview-container {
+  /* Generous vertical padding = bigger touch target for a thin bar */
+  padding: 6px 7px 8px;
+}
+
+.overview-track {
+  position: relative;
+  height: 12px;
+  background: var(--track-bg);
+  border-radius: var(--radius-sm);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.overview-track.zoomed {
+  cursor: grab;
+}
+
+.overview-loop-region {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--handle-color);
+  opacity: 0.45;
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.overview-playhead {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: #fff;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.overview-window {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  border: 2px solid var(--text-muted);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+  z-index: 3;
+  opacity: 0.35;
+  min-width: 8px; /* stay visible when zoomed into a tiny part of a long video */
+}
+
+.overview-track.zoomed .overview-window {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  opacity: 1;
+}
+
+.overview-window.dragging {
+  background: rgba(230, 57, 70, 0.3);
 }
 
 /* ---- Section Playlist ---- */
@@ -1023,6 +1106,89 @@ kbd {
   background: var(--info);
 }
 
+/* ---- Ideas Notepad ---- */
+
+.ideas-content {
+  max-width: 520px;
+}
+
+.ideas-input-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+  margin-bottom: 0.75rem;
+}
+
+.idea-input {
+  flex: 1;
+  resize: vertical;
+  min-height: 2.6em;
+  padding: 0.5rem 0.65rem;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.9rem;
+  outline: none;
+}
+
+.idea-input:focus {
+  border-color: var(--info);
+}
+
+.ideas-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.75rem;
+}
+
+.idea-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.45rem 0.6rem;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
+}
+
+.idea-text {
+  flex: 1;
+  font-size: 0.88rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.idea-date {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  padding-top: 0.15rem;
+}
+
+.idea-delete-btn {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 1.1rem;
+  line-height: 1;
+  padding: 0 0.2rem;
+}
+
+.idea-delete-btn:hover {
+  color: var(--accent);
+}
+
+.ideas-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+
 /* ---- Header Actions ---- */
 
 .header-actions {
@@ -1188,17 +1354,34 @@ kbd {
     padding: 0.75rem 1rem 2rem;
   }
 
+  /* Row 1: play, restart, time | loop, overlay, fullscreen. Row 2: speed */
   .controls-bar {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0.4rem;
+    flex-wrap: wrap;
+    gap: 0.35rem;
     padding: 0.4rem;
   }
 
-  .controls-left,
-  .controls-center,
+  .controls-left {
+    order: 1;
+    flex: 1;
+    gap: 0.35rem;
+  }
+
   .controls-right {
+    order: 2;
+    gap: 0.3rem;
+  }
+
+  .controls-center {
+    order: 3;
+    flex-basis: 100%;
+    flex-wrap: nowrap;
+    align-items: center;
     justify-content: center;
+  }
+
+  .control-btn {
+    padding: 0.35rem 0.45rem;
   }
 
   .speed-buttons {
@@ -1222,16 +1405,29 @@ kbd {
     top: -7px;
   }
 
+  /* A/B controls on a single row; Reset/Zoom stacked in the middle */
   .timeline-controls {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0.25rem;
+    flex-wrap: nowrap;
+    gap: 0.2rem;
   }
 
   .timeline-controls-left,
-  .timeline-controls-center,
   .timeline-controls-right {
-    justify-content: center;
+    gap: 0.2rem;
+  }
+
+  .timeline-controls-center {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .timeline-controls-center .ab-btn {
+    padding: 0.05rem 0.35rem;
+    font-size: 0.65rem;
+  }
+
+  .ab-prefix {
+    display: none;
   }
 
   .ab-btn {
@@ -1267,8 +1463,7 @@ kbd {
   }
 
   .speed-slider-inline {
-    margin-left: 0;
-    margin-top: 0.3rem;
+    margin-left: 0.4rem;
   }
 
   .overlay-controls {
@@ -1283,15 +1478,16 @@ kbd {
     min-height: 44px;
   }
 
+  /* Ramp on a single row; inputs hidden while the ramp is off */
   .speed-ramp-bar {
-    flex-direction: column;
-    align-items: stretch;
+    flex-wrap: nowrap;
+    justify-content: center;
     gap: 0.4rem;
-    padding: 0.4rem;
+    padding: 0.35rem 0.4rem;
   }
 
-  .speed-ramp-bar > .ramp-toggle-btn {
-    align-self: center;
+  .speed-ramp-bar:not(.ramp-on) .ramp-label {
+    display: none;
   }
 
   .ramp-arrow {
@@ -1299,7 +1495,21 @@ kbd {
   }
 
   .ramp-label {
-    justify-content: center;
+    font-size: 0.75rem;
+    gap: 0.2rem;
+  }
+
+  .ramp-input {
+    width: 3.4em;
+    padding: 0.2rem 0.25rem;
+    font-size: 0.75rem;
+    -moz-appearance: textfield;
+  }
+
+  .ramp-input::-webkit-inner-spin-button,
+  .ramp-input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
   }
 }
 
@@ -1333,6 +1543,10 @@ kbd {
 
   .time-display {
     font-size: 0.75rem;
+  }
+
+  .loop-label {
+    display: none;
   }
 
   .speed-btn {

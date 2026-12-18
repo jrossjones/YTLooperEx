@@ -11,6 +11,8 @@
   const DEFAULT_SPEEDS = [0.8, 0.9, 1];
   const SHARE_URL_WARN_LENGTH = 2000;
   const TOAST_DURATION_MS = 3000;
+  const IDEAS_STORAGE_KEY = 'ytlooper_ideas';
+  const DEFAULT_DOC_TITLE = document.title;
 
   // ---- State ----
   let player = null;
@@ -59,6 +61,12 @@
 
   // Share state
   let pendingSharedSections = null;
+
+  // Video title state (video ID whose title is currently displayed)
+  let titleShownForId = null;
+
+  // Ideas notepad state
+  let ideas = [];
 
   // ---- DOM References ----
   const urlInput = document.getElementById('url-input');
@@ -130,6 +138,20 @@
   const shareMergeBtn = document.getElementById('share-merge-btn');
   const shareReplaceBtn = document.getElementById('share-replace-btn');
   const shareCancelBtn = document.getElementById('share-cancel-btn');
+  const videoTitleEl = document.getElementById('video-title');
+  const overviewTrack = document.getElementById('overview-track');
+  const overviewLoopRegion = document.getElementById('overview-loop-region');
+  const overviewPlayhead = document.getElementById('overview-playhead');
+  const overviewWindow = document.getElementById('overview-window');
+  const ideasBtn = document.getElementById('ideas-btn');
+  const ideasModal = document.getElementById('ideas-modal');
+  const closeIdeasBtn = document.getElementById('close-ideas-btn');
+  const ideaInput = document.getElementById('idea-input');
+  const addIdeaBtn = document.getElementById('add-idea-btn');
+  const ideasList = document.getElementById('ideas-list');
+  const noIdeasMsg = document.getElementById('no-ideas-msg');
+  const copyIdeasBtn = document.getElementById('copy-ideas-btn');
+  const downloadIdeasBtn = document.getElementById('download-ideas-btn');
 
   // ---- YouTube IFrame API ----
 
@@ -173,6 +195,7 @@
     isZoomed = false;
     zoomStart = 0;
     zoomEnd = 0;
+    clearVideoTitle();
 
     // Update URL hash
     history.replaceState(null, '', '#' + videoId);
@@ -233,6 +256,7 @@
     processSharedSections();
     showControls();
     startPolling();
+    updateVideoTitle();
   }
 
   function onPlayerStateChange(event) {
@@ -280,6 +304,27 @@
     if (activeSectionId) renderSectionList();
   }
 
+  // ---- Video Title ----
+
+  function updateVideoTitle() {
+    if (!player || typeof player.getVideoData !== 'function') return;
+    var data = player.getVideoData();
+    // Title can lag behind loadVideoById; only accept it for the current video
+    if (!data || !data.title || data.video_id !== currentVideoId) return;
+    titleShownForId = currentVideoId;
+    videoTitleEl.textContent = data.title;
+    videoTitleEl.title = data.title;
+    videoTitleEl.hidden = false;
+    document.title = 'YTLEx - ' + data.title;
+  }
+
+  function clearVideoTitle() {
+    titleShownForId = null;
+    videoTitleEl.textContent = '';
+    videoTitleEl.hidden = true;
+    document.title = DEFAULT_DOC_TITLE;
+  }
+
   function showControls() {
     controlsBar.style.display = '';
     speedRampBar.style.display = '';
@@ -315,6 +360,7 @@
     // Update UI
     updatePlayhead(currentTime);
     updateTimeDisplay(currentTime);
+    if (titleShownForId !== currentVideoId) updateVideoTitle();
 
     // Throttled dirty re-render (~500ms) to catch Android touch/speed changes
     pollTick++;
@@ -449,8 +495,13 @@
     var viewDuration = viewEnd - viewStart;
     if (!viewDuration || viewDuration <= 0) return;
     var pct = ((currentTime - viewStart) / viewDuration) * 100;
+    // Hide the playhead when it is outside the (panned) zoom view
+    playhead.style.visibility = (pct < 0 || pct > 100) ? 'hidden' : '';
     pct = Math.max(0, Math.min(100, pct));
     playhead.style.left = pct + '%';
+    if (duration > 0) {
+      overviewPlayhead.style.left = Math.max(0, Math.min(100, (currentTime / duration) * 100)) + '%';
+    }
   }
 
   function updateLoopRegion() {
@@ -462,13 +513,25 @@
     var viewEnd = isZoomed ? zoomEnd : duration;
     var viewDuration = viewEnd - viewStart;
     if (!viewDuration || viewDuration <= 0) return;
-    var leftPct = ((pointA - viewStart) / viewDuration) * 100;
-    var widthPct = ((pointB - pointA) / viewDuration) * 100;
-    leftPct = Math.max(0, leftPct);
-    loopRegion.style.left = leftPct + '%';
-    loopRegion.style.width = Math.min(widthPct, 100 - leftPct) + '%';
-    handleA.style.left = Math.max(0, Math.min(100, leftPct)) + '%';
-    handleB.style.left = Math.max(0, Math.min(100, ((pointB - viewStart) / viewDuration) * 100)) + '%';
+    // Only draw the part of the loop that falls inside the current view
+    var visA = Math.max(pointA, viewStart);
+    var visB = Math.min(pointB, viewEnd);
+    if (visB > visA) {
+      loopRegion.style.display = '';
+      loopRegion.style.left = ((visA - viewStart) / viewDuration) * 100 + '%';
+      loopRegion.style.width = ((visB - visA) / viewDuration) * 100 + '%';
+    } else {
+      loopRegion.style.display = 'none';
+    }
+    // Handles outside the view are pinned to the nearest edge and dimmed
+    var aPct = ((pointA - viewStart) / viewDuration) * 100;
+    var bPct = ((pointB - viewStart) / viewDuration) * 100;
+    handleA.style.left = Math.max(0, Math.min(100, aPct)) + '%';
+    handleB.style.left = Math.max(0, Math.min(100, bPct)) + '%';
+    handleA.classList.toggle('offscreen', aPct < 0 || aPct > 100);
+    handleB.classList.toggle('offscreen', bPct < 0 || bPct > 100);
+
+    updateOverview();
 
     // Toggle dirty class on handles and loop region
     var activeSection = activeSectionId ? sections.find(function (s) { return s.id === activeSectionId; }) : null;
@@ -480,8 +543,8 @@
   }
 
   function updateABLabels() {
-    aTimeDisplay.textContent = 'A: ' + formatTime(pointA, true);
-    bTimeDisplay.textContent = 'B: ' + formatTime(pointB, true);
+    aTimeDisplay.innerHTML = '<span class="ab-prefix">A: </span>' + formatTime(pointA, true);
+    bTimeDisplay.innerHTML = '<span class="ab-prefix">B: </span>' + formatTime(pointB, true);
   }
 
   function getPercentFromEvent(e, track) {
@@ -582,6 +645,72 @@
 
   function updateZoomButton() {
     zoomBtn.classList.toggle('active', isZoomed);
+  }
+
+  // ---- Overview Bar (pan the zoomed view) ----
+
+  function updateOverview() {
+    if (!duration || duration <= 0) return;
+    overviewLoopRegion.style.left = (pointA / duration) * 100 + '%';
+    overviewLoopRegion.style.width = ((pointB - pointA) / duration) * 100 + '%';
+    if (isZoomed) {
+      overviewWindow.style.left = (zoomStart / duration) * 100 + '%';
+      overviewWindow.style.width = ((zoomEnd - zoomStart) / duration) * 100 + '%';
+    } else {
+      overviewWindow.style.left = '0%';
+      overviewWindow.style.width = '100%';
+    }
+    overviewTrack.classList.toggle('zoomed', isZoomed);
+  }
+
+  // Move the zoom window, keeping its width, clamped to the video bounds
+  function setZoomWindowStart(start) {
+    var width = zoomEnd - zoomStart;
+    start = Math.max(0, Math.min(duration - width, start));
+    zoomStart = start;
+    zoomEnd = start + width;
+    updateLoopRegion();
+    updatePlayhead(player && typeof player.getCurrentTime === 'function' ? player.getCurrentTime() : 0);
+  }
+
+  function initOverviewPan() {
+    var dragOffset = null; // seconds between pointer and window start
+
+    function timeFromEvent(e) {
+      var rect = overviewTrack.getBoundingClientRect();
+      var pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      return pct * duration;
+    }
+
+    overviewTrack.addEventListener('pointerdown', function (e) {
+      if (!isZoomed || !duration || duration <= 0) return;
+      e.preventDefault();
+      var t = timeFromEvent(e);
+      var width = zoomEnd - zoomStart;
+      if (t >= zoomStart && t <= zoomEnd) {
+        // Grabbed the window: drag it from where it was grabbed
+        dragOffset = t - zoomStart;
+      } else {
+        // Tapped outside the window: center the view there, then keep dragging
+        dragOffset = width / 2;
+        setZoomWindowStart(t - dragOffset);
+      }
+      try { overviewTrack.setPointerCapture(e.pointerId); } catch (err) { /* pointer already released */ }
+      overviewWindow.classList.add('dragging');
+    });
+
+    overviewTrack.addEventListener('pointermove', function (e) {
+      if (dragOffset === null) return;
+      e.preventDefault();
+      setZoomWindowStart(timeFromEvent(e) - dragOffset);
+    });
+
+    function endDrag() {
+      dragOffset = null;
+      overviewWindow.classList.remove('dragging');
+    }
+    overviewTrack.addEventListener('pointerup', endDrag);
+    overviewTrack.addEventListener('pointercancel', endDrag);
   }
 
   // ---- AB Loop Logic ----
@@ -1076,6 +1205,11 @@
       case '?':
         toggleShortcutsModal();
         break;
+      case 'i':
+      case 'I':
+        e.preventDefault(); // keep the 'i' out of the idea textarea
+        openIdeasModal();
+        break;
     }
   }
 
@@ -1404,6 +1538,109 @@
     shareModal.hidden = true;
   }
 
+  // ---- Ideas Notepad ----
+
+  function loadIdeas() {
+    try {
+      var data = JSON.parse(localStorage.getItem(IDEAS_STORAGE_KEY));
+      ideas = Array.isArray(data) ? data : [];
+    } catch (e) {
+      ideas = [];
+    }
+  }
+
+  function saveIdeas() {
+    try {
+      localStorage.setItem(IDEAS_STORAGE_KEY, JSON.stringify(ideas));
+    } catch (e) {
+      showToast('Could not save ideas (storage full or unavailable)', 'warning');
+    }
+  }
+
+  function formatIdeaDate(ts) {
+    var d = new Date(ts);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  function renderIdeas() {
+    ideasList.innerHTML = '';
+    noIdeasMsg.style.display = ideas.length ? 'none' : '';
+    copyIdeasBtn.disabled = !ideas.length;
+    downloadIdeasBtn.disabled = !ideas.length;
+    // Newest first
+    ideas.slice().reverse().forEach(function (idea) {
+      var li = document.createElement('li');
+      li.className = 'idea-item';
+      li.innerHTML =
+        '<div class="idea-text">' + escapeHtml(idea.text) + '</div>' +
+        '<span class="idea-date">' + formatIdeaDate(idea.createdAt) + '</span>' +
+        '<button class="idea-delete-btn" title="Delete idea">&times;</button>';
+      li.querySelector('.idea-delete-btn').addEventListener('click', function () {
+        if (!confirm('Delete this idea?')) return;
+        ideas = ideas.filter(function (i) { return i.id !== idea.id; });
+        saveIdeas();
+        renderIdeas();
+      });
+      ideasList.appendChild(li);
+    });
+  }
+
+  function addIdea() {
+    var text = ideaInput.value.trim();
+    if (!text) return;
+    ideas.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text: text, createdAt: Date.now() });
+    saveIdeas();
+    renderIdeas();
+    ideaInput.value = '';
+    ideaInput.focus();
+  }
+
+  function ideasToMarkdown() {
+    return '# YTLooperEx Ideas\n\n' + ideas.map(function (idea) {
+      // Indent continuation lines so multi-line ideas stay inside their list item
+      return '- [ ] ' + idea.text.replace(/\n/g, '\n      ') + ' _(' + formatIdeaDate(idea.createdAt) + ')_';
+    }).join('\n') + '\n';
+  }
+
+  function openIdeasModal() {
+    renderIdeas();
+    ideasModal.hidden = false;
+    ideaInput.focus();
+  }
+
+  function closeIdeasModal() {
+    ideasModal.hidden = true;
+  }
+
+  function initIdeas() {
+    loadIdeas();
+    ideasBtn.addEventListener('click', openIdeasModal);
+    closeIdeasBtn.addEventListener('click', closeIdeasModal);
+    ideasModal.querySelector('.modal-backdrop').addEventListener('click', closeIdeasModal);
+    addIdeaBtn.addEventListener('click', addIdea);
+    ideaInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        addIdea();
+      }
+    });
+    copyIdeasBtn.addEventListener('click', function () {
+      copyToClipboard(ideasToMarkdown());
+      showToast('Ideas copied to clipboard!');
+    });
+    downloadIdeasBtn.addEventListener('click', function () {
+      var blob = new Blob([ideasToMarkdown()], { type: 'text/markdown' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'ytlooperex-ideas-' + formatIdeaDate(Date.now()) + '.md';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    });
+  }
+
   // ---- Utility ----
 
   function formatTime(seconds, showDecimal) {
@@ -1480,6 +1717,7 @@
     initHandleDrag(handleA, 'a');
     initHandleDrag(handleB, 'b');
     initTrackClick();
+    initOverviewPan();
 
     // Timeline zoom
     zoomBtn.addEventListener('click', function () {
@@ -1545,6 +1783,7 @@
     rampToggleBtn.addEventListener('click', function () {
       speedRampEnabled = !speedRampEnabled;
       rampToggleBtn.classList.toggle('active', speedRampEnabled);
+      speedRampBar.classList.toggle('ramp-on', speedRampEnabled);
       if (speedRampEnabled) {
         speedRampStart = parseFloat(rampStartInput.value) || 0.80;
         speedRampEnd = parseFloat(rampEndInput.value) || 1.00;
@@ -1628,6 +1867,9 @@
     // Close modals on Escape
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
+        if (!ideasModal.hidden) {
+          closeIdeasModal();
+        }
         if (!shortcutsModal.hidden) {
           shortcutsModal.hidden = true;
         }
@@ -1700,6 +1942,9 @@
     // Fullscreen change events
     document.addEventListener('fullscreenchange', onFullscreenChange);
     document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+
+    // Ideas notepad
+    initIdeas();
 
     // Load from URL hash if present
     loadFromHash();

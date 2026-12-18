@@ -17,6 +17,8 @@ app.js              — All application logic (player, looping, playlist, shortc
 lz-string.min.js    — Vendored LZString compression library (MIT) for share links
 tuner.js            — Guitar tuner (Web Audio API, autocorrelation pitch detection)
 tuner-notes.md      — Tuner implementation notes, limitations, and alternatives
+manifest.webmanifest — PWA manifest (installable/standalone app; .webmanifest because .gitignore excludes *.json)
+icons/              — App icons (192/512 PNG, apple-touch-icon)
 CLAUDE.md           — This file
 ```
 
@@ -96,3 +98,11 @@ Then visit `http://localhost:8000`.
     - [ ] ear trainer to select correct key  
 
 - [ ] add TDD tests
+
+- [ ] Add lyrics (auto find based on song name)
+
+- [ ] add Chords (perhaps overlay on video)
+- [ ] based on chords show fretboard with scale fingerings 
+    - [ ] either show single position or show whole scale
+    - [ ] show pentatonic color wheel (either selection of one color or all colors simultaneously)
+    the idea here is that any backing track could be loaded and the overlay would be setup to show which notes can be played as the chord progression proceeds
