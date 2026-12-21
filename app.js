@@ -12,9 +12,16 @@
   const SHARE_URL_WARN_LENGTH = 2000;
   const TOAST_DURATION_MS = 3000;
   const IDEAS_STORAGE_KEY = 'ytlooper_ideas';
-  // Per-video metadata: { [videoId]: { title, status, lastOpened } }
+  // Per-video metadata: { [videoId]: { title, titleSource, status, lastOpened, tags } }
+  // titleSource: 'youtube' (default; refreshed on open), 'custom' (user-renamed; never
+  // overwritten) or 'shared' (short title from a share link; replaced on first open)
   const LIBRARY_STORAGE_KEY = 'ytlooper_library';
   const STATUS_LABELS = { learn: 'To learn', wip: 'WIP', done: 'Done' };
+  const UNDO_TOAST_DURATION_MS = 6000;
+  const MAX_TAG_LENGTH = 30;
+  const SHARED_TITLE_LENGTH = 20;
+  const SONGS_HASH = 'songs';
+  const BACKUP_FORMAT = 'ytlooperex-backup';
   const DEFAULT_DOC_TITLE = document.title;
 
   // ---- State ----
@@ -73,6 +80,13 @@
 
   // Song library state
   let libraryFilter = 'all';
+  let libraryTagFilter = []; // lowercase tag keys; songs matching ANY are shown
+  let libraryVisibleIds = []; // song IDs currently shown in the library (for sharing)
+
+  // Song import queue (shared song links / backup restore)
+  let songImportQueue = [];
+  let songImportApplyAll = null; // 'merge' | 'replace' | 'skip' once "apply to all" is chosen
+  let songImportStats = null;
 
   // ---- DOM References ----
   const urlInput = document.getElementById('url-input');
@@ -153,6 +167,24 @@
   const libraryFilters = document.getElementById('library-filters');
   const libraryList = document.getElementById('library-list');
   const noLibraryMsg = document.getElementById('no-library-msg');
+  const libraryTagFilters = document.getElementById('library-tag-filters');
+  const shareSongsBtn = document.getElementById('share-songs-btn');
+  const backupLibraryBtn = document.getElementById('backup-library-btn');
+  const restoreLibraryBtn = document.getElementById('restore-library-btn');
+  const restoreFileInput = document.getElementById('restore-file-input');
+  const renameTitleBtn = document.getElementById('rename-title-btn');
+  const videoTagsRow = document.getElementById('video-tags-row');
+  const tagSuggestions = document.getElementById('tag-suggestions');
+  const sectionsProgress = document.getElementById('sections-progress');
+  const songImportModal = document.getElementById('song-import-modal');
+  const songImportHeading = document.getElementById('song-import-heading');
+  const songImportMessage = document.getElementById('song-import-message');
+  const songImportApplyAllLabel = document.getElementById('song-import-apply-all-label');
+  const songImportApplyAllCheckbox = document.getElementById('song-import-apply-all');
+  const songImportApplyAllText = document.getElementById('song-import-apply-all-text');
+  const songImportMergeBtn = document.getElementById('song-import-merge-btn');
+  const songImportReplaceBtn = document.getElementById('song-import-replace-btn');
+  const songImportSkipBtn = document.getElementById('song-import-skip-btn');
   const overviewTrack = document.getElementById('overview-track');
   const overviewLoopRegion = document.getElementById('overview-loop-region');
   const overviewPlayhead = document.getElementById('overview-playhead');
@@ -213,8 +245,10 @@
     var entry = updateLibraryEntry(videoId, { lastOpened: Date.now() });
     // Until the real title arrives, show the saved title (or the ID)
     videoTitleEl.textContent = entry.title || videoId;
+    videoTitleEl.title = entry.title || '';
     videoStatusSelect.value = entry.status;
     videoTitleRow.hidden = false;
+    renderVideoTags();
 
     // Update URL hash
     history.replaceState(null, '', '#' + videoId);
@@ -331,11 +365,22 @@
     // Title can lag behind loadVideoById; only accept it for the current video
     if (!data || !data.title || data.video_id !== currentVideoId) return;
     titleShownForId = currentVideoId;
-    videoTitleEl.textContent = data.title;
-    videoTitleEl.title = data.title;
+    var entry = loadLibrary()[currentVideoId];
+    // A user-chosen title is never overwritten by the YouTube title
+    if (entry && entry.titleSource === 'custom' && entry.title) {
+      showVideoTitle(entry.title);
+      return;
+    }
+    // YouTube or shared short title: take the real YouTube title
+    updateLibraryEntry(currentVideoId, { title: data.title, titleSource: 'youtube' });
+    showVideoTitle(data.title);
+  }
+
+  function showVideoTitle(title) {
+    videoTitleEl.textContent = title;
+    videoTitleEl.title = title;
     videoTitleRow.hidden = false;
-    document.title = 'YTLEx - ' + data.title;
-    updateLibraryEntry(currentVideoId, { title: data.title });
+    document.title = 'YTLEx - ' + title;
   }
 
   function clearVideoTitle() {
@@ -343,7 +388,26 @@
     videoTitleEl.textContent = '';
     videoTitleEl.title = '';
     videoTitleRow.hidden = true;
+    videoTagsRow.hidden = true;
     document.title = DEFAULT_DOC_TITLE;
+  }
+
+  // Rename the current song; an empty name reverts to the YouTube title
+  function renameCurrentSong() {
+    if (!currentVideoId) return;
+    var entry = loadLibrary()[currentVideoId] || {};
+    var name = prompt('Song name (leave empty to use the YouTube title):', entry.title || '');
+    if (name === null) return;
+    name = name.trim();
+    if (name) {
+      updateLibraryEntry(currentVideoId, { title: name, titleSource: 'custom' });
+      showVideoTitle(name);
+    } else {
+      updateLibraryEntry(currentVideoId, { titleSource: 'youtube' });
+      // Re-read the title from the player (if it has loaded this video)
+      titleShownForId = null;
+      updateVideoTitle();
+    }
   }
 
   function showControls() {
@@ -808,11 +872,87 @@
   function updateSection(id) {
     var section = sections.find(function (s) { return s.id === id; });
     if (!section) return;
+    var snapshot = snapshotSections();
     section.startTime = pointA;
     section.endTime = pointB;
     section.speed = currentRate;
     saveSections();
     renderSectionList();
+    showUndoToast('Updated "' + section.name + '"', snapshot);
+  }
+
+  // ---- Undo ----
+
+  // Capture the current video's sections so a destructive change can be undone
+  function snapshotSections() {
+    return { videoId: currentVideoId, json: JSON.stringify(sections) };
+  }
+
+  function restoreSnapshot(snapshot) {
+    if (!snapshot || !snapshot.videoId) return;
+    if (snapshot.videoId === currentVideoId) {
+      sections = JSON.parse(snapshot.json);
+      if (activeSectionId && !sections.some(function (s) { return s.id === activeSectionId; })) {
+        activeSectionId = null;
+      }
+      saveSections();
+      renderSectionList();
+    } else {
+      // User switched videos since; restore straight into storage
+      writeStoredSections(snapshot.videoId, JSON.parse(snapshot.json));
+    }
+  }
+
+  function showUndoToast(message, snapshot) {
+    showToast(message, null, {
+      label: 'Undo',
+      duration: UNDO_TOAST_DURATION_MS,
+      onClick: function () {
+        restoreSnapshot(snapshot);
+        showToast('Undone');
+      }
+    });
+  }
+
+  function readStoredSections(videoId) {
+    try {
+      var data = JSON.parse(localStorage.getItem(STORAGE_PREFIX + videoId));
+      return Array.isArray(data) ? data : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function writeStoredSections(videoId, list) {
+    try {
+      localStorage.setItem(STORAGE_PREFIX + videoId, JSON.stringify(list));
+    } catch (e) {
+      showToast('Could not save sections (storage full or unavailable)', 'warning');
+    }
+  }
+
+  function newSectionId() {
+    return 'sec_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5);
+  }
+
+  function isSameSection(a, b) {
+    return a.name === b.name &&
+      Math.abs(a.startTime - b.startTime) < 0.5 &&
+      Math.abs(a.endTime - b.endTime) < 0.5;
+  }
+
+  // Add incoming sections that don't already exist (by name + times); mutates and returns target.
+  // A matching section is ticked if either copy is ticked.
+  function mergeSectionLists(target, incoming) {
+    incoming.forEach(function (imported) {
+      var match = target.find(function (existing) { return isSameSection(existing, imported); });
+      if (!match) {
+        target.push(imported);
+      } else if (imported.done && !match.done) {
+        match.done = true;
+      }
+    });
+    return target;
   }
 
   // ---- Section Playlist ----
@@ -850,7 +990,7 @@
 
   function addSection(name) {
     var section = {
-      id: 'sec_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+      id: newSectionId(),
       name: name || 'Section ' + (sections.length + 1),
       startTime: pointA,
       endTime: pointB,
@@ -862,10 +1002,30 @@
   }
 
   function deleteSection(id) {
+    var section = sections.find(function (s) { return s.id === id; });
+    if (!section) return;
+    var snapshot = snapshotSections();
     sections = sections.filter(function (s) { return s.id !== id; });
     if (activeSectionId === id) activeSectionId = null;
     saveSections();
     renderSectionList();
+    showUndoToast('Deleted "' + section.name + '"', snapshot);
+  }
+
+  function setSectionDone(id, done) {
+    var section = sections.find(function (s) { return s.id === id; });
+    if (!section) return;
+    section.done = done;
+    saveSections();
+    renderSectionList();
+    if (!done || !currentVideoId) return;
+    var allDone = sections.every(function (s) { return s.done; });
+    var entry = loadLibrary()[currentVideoId];
+    if (allDone && (!entry || entry.status !== 'done') &&
+        confirm('All ' + sections.length + ' sections are ticked. Mark this song as Done?')) {
+      updateLibraryEntry(currentVideoId, { status: 'done' });
+      videoStatusSelect.value = 'done';
+    }
   }
 
   function renameSection(id, newName) {
@@ -910,12 +1070,16 @@
       msg.id = 'no-sections-msg';
       msg.textContent = 'No sections saved yet. Set an A-B loop and click "+ Add Section".';
       sectionList.appendChild(msg);
+      sectionsProgress.textContent = '';
       return;
     }
 
+    var doneCount = sections.filter(function (s) { return s.done; }).length;
+    sectionsProgress.textContent = doneCount + '/' + sections.length + ' done';
+
     sections.forEach(function (section, index) {
       var row = document.createElement('div');
-      row.className = 'section-row';
+      row.className = 'section-row' + (section.done ? ' done' : '');
       row.draggable = true;
       row.dataset.index = index;
       row.dataset.id = section.id;
@@ -925,6 +1089,17 @@
       dragHandle.className = 'section-drag-handle';
       dragHandle.textContent = '\u2630'; // hamburger icon
       dragHandle.title = 'Drag to reorder';
+
+      // Practised checkbox
+      var doneBox = document.createElement('input');
+      doneBox.type = 'checkbox';
+      doneBox.className = 'section-done-checkbox';
+      doneBox.checked = !!section.done;
+      doneBox.title = 'Mark as practised';
+      doneBox.addEventListener('change', function () {
+        doneBox.blur(); // keep Space for play/pause
+        setSectionDone(section.id, doneBox.checked);
+      });
 
       // Name
       var nameSpan = document.createElement('span');
@@ -1005,6 +1180,7 @@
       });
 
       row.appendChild(dragHandle);
+      row.appendChild(doneBox);
       row.appendChild(nameSpan);
       row.appendChild(timesSpan);
       row.appendChild(speedBadge);
@@ -1114,39 +1290,27 @@
         // Ensure each imported section has a unique id and speed
         data.sections.forEach(function (s) {
           if (!s.id) {
-            s.id = 'sec_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5);
+            s.id = newSectionId();
           }
           if (typeof s.speed !== 'number') {
             s.speed = 1;
           }
         });
-        // If for the same video, merge. Otherwise replace and auto-load video.
-        if (data.videoId === currentVideoId) {
-          // Merge: add sections that don't already exist (by matching name+times)
-          data.sections.forEach(function (imported) {
-            var exists = sections.some(function (existing) {
-              return existing.name === imported.name &&
-                Math.abs(existing.startTime - imported.startTime) < 0.5 &&
-                Math.abs(existing.endTime - imported.endTime) < 0.5;
-            });
-            if (!exists) {
-              sections.push(imported);
-            }
-          });
+        // Always merge into whatever is already saved for the target video
+        // (never silently overwrite existing sections)
+        var targetId = data.videoId || currentVideoId;
+        if (!targetId) {
+          urlError.textContent = 'Sections file has no video ID. Load the video first, then import.';
+          return;
+        }
+        if (targetId === currentVideoId) {
+          mergeSectionLists(sections, data.sections);
           saveSections();
           renderSectionList();
         } else {
-          // Different video or no video loaded — save sections then load the video
-          sections = data.sections;
-          if (data.videoId) {
-            currentVideoId = data.videoId;
-            saveSections();
-            urlInput.value = 'https://www.youtube.com/watch?v=' + data.videoId;
-            loadVideo(data.videoId);
-          } else {
-            saveSections();
-            renderSectionList();
-          }
+          writeStoredSections(targetId, mergeSectionLists(readStoredSections(targetId), data.sections));
+          urlInput.value = 'https://www.youtube.com/watch?v=' + targetId;
+          loadVideo(targetId);
         }
         urlError.textContent = '';
       } catch (err) {
@@ -1350,6 +1514,12 @@
     var videoId = parts[0];
     var params = parts[1] || '';
 
+    if (videoId === SONGS_HASH) {
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+      importSongsFromLink(new URLSearchParams(params));
+      return;
+    }
+
     if (!videoId || !extractVideoId(videoId)) return;
 
     // Parse share data if present
@@ -1385,19 +1555,7 @@
           }
 
           // Validate and expand compact sections
-          var expanded = [];
-          for (var i = 0; i < compactSections.length; i++) {
-            var c = compactSections[i];
-            if (typeof c.n !== 'string' || typeof c.s !== 'number' || typeof c.e !== 'number') continue;
-            if (c.e < c.s) continue;
-            expanded.push({
-              id: 'sec_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
-              name: c.n,
-              startTime: c.s,
-              endTime: c.e,
-              speed: typeof c.p === 'number' ? c.p : 1
-            });
-          }
+          var expanded = fromCompactSections(compactSections);
 
           if (expanded.length === 0) {
             urlError.textContent = 'Share link contains no valid sections.';
@@ -1420,7 +1578,13 @@
   // ---- Share Link Generation ----
 
   function buildCompactSections() {
-    return sections.map(function (s) {
+    return toCompactSections(sections);
+  }
+
+  // Share-link section format: { n: name, s: start, e: end, p: speed (omitted when 1) }.
+  // Practised ticks are deliberately left out so shared sections arrive unticked.
+  function toCompactSections(list) {
+    return list.map(function (s) {
       var compact = {
         n: s.name,
         s: Math.round(s.startTime * 1000) / 1000,
@@ -1431,6 +1595,24 @@
       }
       return compact;
     });
+  }
+
+  // Validate and expand share-link sections (invalid entries are dropped)
+  function fromCompactSections(list) {
+    if (!Array.isArray(list)) return [];
+    var expanded = [];
+    list.forEach(function (c) {
+      if (!c || typeof c.n !== 'string' || typeof c.s !== 'number' || typeof c.e !== 'number') return;
+      if (c.e < c.s) return;
+      expanded.push({
+        id: newSectionId(),
+        name: c.n,
+        startTime: c.s,
+        endTime: c.e,
+        speed: typeof c.p === 'number' ? c.p : 1
+      });
+    });
+    return expanded;
   }
 
   function generateShareURL() {
@@ -1487,26 +1669,45 @@
     document.body.removeChild(textarea);
   }
 
-  function showToast(message, type) {
+  // action (optional): { label, onClick, duration } adds a button to the toast (e.g. Undo)
+  function showToast(message, type, action) {
     // Remove any existing toast
     var existing = document.querySelector('.toast');
     if (existing) existing.remove();
 
     var toast = document.createElement('div');
     toast.className = 'toast' + (type ? ' ' + type : '');
-    toast.textContent = message;
+    var text = document.createElement('span');
+    text.className = 'toast-text';
+    text.textContent = message;
+    toast.appendChild(text);
+
+    function dismiss() {
+      toast.classList.remove('visible');
+      setTimeout(function () {
+        if (toast.parentNode) toast.remove();
+      }, 300);
+    }
+
+    if (action) {
+      var btn = document.createElement('button');
+      btn.className = 'toast-action';
+      btn.textContent = action.label;
+      btn.addEventListener('click', function () {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        dismiss();
+        action.onClick();
+      });
+      toast.appendChild(btn);
+    }
     document.body.appendChild(toast);
 
     // Trigger reflow for transition
     toast.offsetHeight;
     toast.classList.add('visible');
 
-    setTimeout(function () {
-      toast.classList.remove('visible');
-      setTimeout(function () {
-        if (toast.parentNode) toast.remove();
-      }, 300);
-    }, TOAST_DURATION_MS);
+    setTimeout(dismiss, (action && action.duration) || TOAST_DURATION_MS);
   }
 
   // ---- Share Conflict Resolution ----
@@ -1536,27 +1737,20 @@
   }
 
   function mergeSharedSections(incoming) {
-    incoming.forEach(function (imported) {
-      var exists = sections.some(function (existing) {
-        return existing.name === imported.name &&
-          Math.abs(existing.startTime - imported.startTime) < 0.5 &&
-          Math.abs(existing.endTime - imported.endTime) < 0.5;
-      });
-      if (!exists) {
-        sections.push(imported);
-      }
-    });
+    mergeSectionLists(sections, incoming);
     saveSections();
     renderSectionList();
     shareModal.hidden = true;
   }
 
   function replaceWithSharedSections(incoming) {
+    var snapshot = snapshotSections();
     sections = incoming;
     activeSectionId = null;
     saveSections();
     renderSectionList();
     shareModal.hidden = true;
+    showUndoToast('Sections replaced', snapshot);
   }
 
   function cancelSharedSections() {
@@ -1578,7 +1772,7 @@
     try {
       localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(lib));
     } catch (e) {
-      // localStorage may be full or unavailable
+      showToast('Could not save song library (storage full or unavailable)', 'warning');
     }
   }
 
@@ -1588,18 +1782,10 @@
     var entry = lib[videoId] || { title: '', status: 'learn', lastOpened: 0 };
     Object.keys(patch).forEach(function (k) { entry[k] = patch[k]; });
     if (!STATUS_LABELS[entry.status]) entry.status = 'learn';
+    entry.tags = normalizeTagList(entry.tags);
     lib[videoId] = entry;
     saveLibrary(lib);
     return entry;
-  }
-
-  function countSavedSections(videoId) {
-    try {
-      var data = JSON.parse(localStorage.getItem(STORAGE_PREFIX + videoId));
-      return Array.isArray(data) ? data.length : 0;
-    } catch (e) {
-      return 0;
-    }
   }
 
   // All videos known on this device: library entries plus any older
@@ -1616,46 +1802,244 @@
     }
     return ids.map(function (id) {
       var e = lib[id] || {};
+      var list = readStoredSections(id);
       return {
         id: id,
         title: e.title || '',
         status: STATUS_LABELS[e.status] ? e.status : 'learn',
         lastOpened: e.lastOpened || 0,
-        sectionCount: countSavedSections(id)
+        tags: normalizeTagList(e.tags),
+        sectionCount: list.length,
+        doneCount: list.filter(function (s) { return s.done; }).length
       };
     });
   }
 
+  // ---- Tags ----
+
+  function cleanTag(tag) {
+    return String(tag || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TAG_LENGTH);
+  }
+
+  // Trim, drop empties and case-insensitive duplicates (first spelling wins)
+  function normalizeTagList(tags) {
+    if (!Array.isArray(tags)) return [];
+    var seen = {};
+    var out = [];
+    tags.forEach(function (t) {
+      t = cleanTag(t);
+      var k = t.toLowerCase();
+      if (t && !seen[k]) {
+        seen[k] = true;
+        out.push(t);
+      }
+    });
+    return out;
+  }
+
+  // Every tag in use, one spelling each, sorted alphabetically
+  function getAllTags() {
+    var lib = loadLibrary();
+    var map = {};
+    Object.keys(lib).forEach(function (id) {
+      normalizeTagList(lib[id].tags).forEach(function (t) {
+        var k = t.toLowerCase();
+        if (!map[k]) map[k] = t;
+      });
+    });
+    return Object.keys(map).sort().map(function (k) { return map[k]; });
+  }
+
+  // Reuse an existing tag's spelling ("christmas" -> "Christmas") to avoid near-duplicates
+  function canonicalTag(tag) {
+    tag = cleanTag(tag);
+    var k = tag.toLowerCase();
+    var existing = getAllTags().find(function (t) { return t.toLowerCase() === k; });
+    return existing || tag;
+  }
+
+  function addTagToSong(videoId, tag) {
+    tag = canonicalTag(tag);
+    if (!tag) return;
+    var entry = loadLibrary()[videoId] || {};
+    updateLibraryEntry(videoId, { tags: (entry.tags || []).concat([tag]) });
+  }
+
+  function removeTagFromSong(videoId, tag) {
+    var entry = loadLibrary()[videoId] || {};
+    var k = tag.toLowerCase();
+    updateLibraryEntry(videoId, {
+      tags: (entry.tags || []).filter(function (t) { return t.toLowerCase() !== k; })
+    });
+  }
+
+  function refreshTagSuggestions() {
+    tagSuggestions.innerHTML = '';
+    getAllTags().forEach(function (t) {
+      var opt = document.createElement('option');
+      opt.value = t;
+      tagSuggestions.appendChild(opt);
+    });
+  }
+
+  // Tag chips (click x to remove) plus a "+ tag" button that becomes an input with
+  // suggestions. Enter adds and keeps the input open; commas add several at once.
+  function buildTagEditor(container, videoId, reopenInput) {
+    container.innerHTML = '';
+    var entry = loadLibrary()[videoId] || {};
+
+    function changed(reopen) {
+      buildTagEditor(container, videoId, reopen);
+      renderLibraryTagFilters();
+      if (container !== videoTagsRow && videoId === currentVideoId) renderVideoTags();
+    }
+
+    normalizeTagList(entry.tags).forEach(function (tag) {
+      var chip = document.createElement('span');
+      chip.className = 'tag-chip';
+      var label = document.createElement('span');
+      label.textContent = tag;
+      var removeBtn = document.createElement('button');
+      removeBtn.className = 'tag-remove-btn';
+      removeBtn.innerHTML = '&times;';
+      removeBtn.title = 'Remove tag "' + tag + '"';
+      removeBtn.addEventListener('click', function () {
+        removeTagFromSong(videoId, tag);
+        changed(false);
+      });
+      chip.appendChild(label);
+      chip.appendChild(removeBtn);
+      container.appendChild(chip);
+    });
+
+    var addBtn = document.createElement('button');
+    addBtn.className = 'tag-add-btn';
+    addBtn.textContent = '+ tag';
+    addBtn.title = 'Add a tag (e.g. Fingerstyle, Christmas)';
+    addBtn.addEventListener('click', function () {
+      refreshTagSuggestions();
+      var input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'tag-input';
+      input.maxLength = MAX_TAG_LENGTH * 3; // room for comma-separated entry
+      input.placeholder = 'Tag name';
+      input.setAttribute('list', 'tag-suggestions');
+      addBtn.replaceWith(input);
+      input.focus();
+
+      var finished = false;
+      function commit(reopen) {
+        if (finished) return;
+        finished = true;
+        var added = false;
+        input.value.split(',').forEach(function (v) {
+          if (cleanTag(v)) {
+            addTagToSong(videoId, v);
+            added = true;
+          }
+        });
+        changed(reopen && added);
+      }
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit(true);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation(); // don't close the surrounding modal
+          finished = true;
+          changed(false);
+        }
+      });
+      input.addEventListener('blur', function () { commit(false); });
+    });
+    container.appendChild(addBtn);
+    if (reopenInput) addBtn.click();
+  }
+
+  function renderVideoTags() {
+    if (!currentVideoId) {
+      videoTagsRow.hidden = true;
+      return;
+    }
+    videoTagsRow.hidden = false;
+    buildTagEditor(videoTagsRow, currentVideoId);
+  }
+
+  function renderLibraryTagFilters() {
+    var tags = getAllTags();
+    var keys = tags.map(function (t) { return t.toLowerCase(); });
+    // Drop filters for tags that no longer exist
+    libraryTagFilter = libraryTagFilter.filter(function (k) { return keys.indexOf(k) !== -1; });
+    libraryTagFilters.innerHTML = '';
+    libraryTagFilters.hidden = tags.length === 0;
+    tags.forEach(function (t) {
+      var k = t.toLowerCase();
+      var chip = document.createElement('button');
+      chip.className = 'filter-chip tag-filter-chip' + (libraryTagFilter.indexOf(k) !== -1 ? ' active' : '');
+      chip.textContent = t;
+      chip.title = 'Show songs tagged "' + t + '" (select several to combine)';
+      chip.addEventListener('click', function () {
+        var idx = libraryTagFilter.indexOf(k);
+        if (idx === -1) libraryTagFilter.push(k);
+        else libraryTagFilter.splice(idx, 1);
+        renderLibrary();
+      });
+      libraryTagFilters.appendChild(chip);
+    });
+  }
+
+  // ---- Library List ----
+
   function renderLibrary() {
+    renderLibraryTagFilters();
     var items = getLibraryItems()
       .filter(function (it) { return libraryFilter === 'all' || it.status === libraryFilter; })
+      .filter(function (it) {
+        // Tag filter: songs with ANY selected tag
+        if (!libraryTagFilter.length) return true;
+        return it.tags.some(function (t) { return libraryTagFilter.indexOf(t.toLowerCase()) !== -1; });
+      })
       .sort(function (a, b) {
         if (b.lastOpened !== a.lastOpened) return b.lastOpened - a.lastOpened;
         return (a.title || a.id).localeCompare(b.title || b.id);
       });
 
+    libraryVisibleIds = items.map(function (it) { return it.id; });
+    shareSongsBtn.disabled = items.length === 0;
+    shareSongsBtn.textContent = 'Share shown songs' + (items.length ? ' (' + items.length + ')' : '');
+
     libraryList.innerHTML = '';
     noLibraryMsg.style.display = items.length ? 'none' : '';
-    noLibraryMsg.textContent = libraryFilter === 'all'
-      ? 'No songs on this device yet.'
-      : 'No songs marked "' + STATUS_LABELS[libraryFilter] + '".';
+    if (libraryFilter === 'all' && !libraryTagFilter.length) {
+      noLibraryMsg.textContent = 'No songs on this device yet.';
+    } else {
+      noLibraryMsg.textContent = 'No songs match the selected filters.';
+    }
 
     items.forEach(function (it) {
       var li = document.createElement('li');
       li.className = 'library-item' + (it.id === currentVideoId ? ' current' : '');
-      var meta = it.sectionCount + (it.sectionCount === 1 ? ' section' : ' sections') +
-        (it.lastOpened ? ' \u00b7 opened ' + formatIdeaDate(it.lastOpened) : '');
+      var progress = it.sectionCount
+        ? it.doneCount + '/' + it.sectionCount + ' sections done'
+        : 'No sections';
+      var meta = progress + (it.lastOpened ? ' \u00b7 opened ' + formatIdeaDate(it.lastOpened) : ' \u00b7 not opened yet');
       li.innerHTML =
-        '<button class="library-open-btn" title="Open this video">' +
-          '<span class="library-title">' + escapeHtml(it.title || it.id) + '</span>' +
-          '<span class="library-meta">' + escapeHtml(meta) + '</span>' +
-        '</button>' +
+        '<div class="library-item-body">' +
+          '<button class="library-open-btn" title="Open this video">' +
+            '<span class="library-title">' + escapeHtml(it.title || it.id) + '</span>' +
+            '<span class="library-meta">' + escapeHtml(meta) + '</span>' +
+          '</button>' +
+          '<div class="tag-editor library-tags"></div>' +
+        '</div>' +
         '<select class="status-select" title="Song status">' +
           Object.keys(STATUS_LABELS).map(function (k) {
             return '<option value="' + k + '"' + (k === it.status ? ' selected' : '') + '>' + STATUS_LABELS[k] + '</option>';
           }).join('') +
         '</select>' +
         '<button class="idea-delete-btn" title="Delete saved data for this video">&times;</button>';
+
+      buildTagEditor(li.querySelector('.library-tags'), it.id);
 
       li.querySelector('.library-open-btn').addEventListener('click', function () {
         closeLibraryModal();
@@ -1671,7 +2055,7 @@
 
       li.querySelector('.idea-delete-btn').addEventListener('click', function () {
         var name = it.title || it.id;
-        if (!confirm('Delete all saved sections and the status for "' + name + '" from this device?')) return;
+        if (!confirm('Delete all saved sections, tags and the status for "' + name + '" from this device?')) return;
         var lib = loadLibrary();
         delete lib[it.id];
         saveLibrary(lib);
@@ -1680,6 +2064,7 @@
           sections = [];
           activeSectionId = null;
           renderSectionList();
+          renderVideoTags();
         }
         renderLibrary();
       });
@@ -1695,6 +2080,330 @@
 
   function closeLibraryModal() {
     libraryModal.hidden = true;
+  }
+
+  // ---- Share Shown Songs ----
+  // Link format: #songs?d=<LZString JSON {v:1, l:[{i, t, g, s}]}>[&p=<part>-<total>]
+  //   i = video ID, t = title (first 20 chars), g = tags, s = compact sections (no ticks)
+
+  function buildSongPayload(id) {
+    var e = loadLibrary()[id] || {};
+    var song = { i: id };
+    var title = (e.title || '').trim();
+    if (title) song.t = title.slice(0, SHARED_TITLE_LENGTH);
+    var tags = normalizeTagList(e.tags);
+    if (tags.length) song.g = tags;
+    var secs = toCompactSections(readStoredSections(id));
+    if (secs.length) song.s = secs;
+    return song;
+  }
+
+  function songsLinkURL(songs, part, total) {
+    var compressed = LZString.compressToEncodedURIComponent(JSON.stringify({ v: 1, l: songs }));
+    var url = window.location.origin + window.location.pathname + '#' + SONGS_HASH + '?d=' + compressed;
+    if (total > 1) url += '&p=' + part + '-' + total;
+    return url;
+  }
+
+  // Pack songs (in order) into as few links as possible, each under the length limit.
+  // A single song that is too long on its own still gets its own (long) link.
+  function packSongLinks(songs) {
+    var limit = SHARE_URL_WARN_LENGTH - 12; // leave room for the "&p=1-3" suffix
+    var chunks = [];
+    var current = [];
+    songs.forEach(function (song) {
+      var trial = current.concat([song]);
+      if (current.length && songsLinkURL(trial).length > limit) {
+        chunks.push(current);
+        current = [song];
+      } else {
+        current = trial;
+      }
+    });
+    if (current.length) chunks.push(current);
+    return chunks.map(function (c, i) {
+      return { url: songsLinkURL(c, i + 1, chunks.length), count: c.length };
+    });
+  }
+
+  function shareShownSongs() {
+    if (!libraryVisibleIds.length) return;
+    if (typeof LZString === 'undefined') {
+      showToast('Share unavailable (compression library missing)', 'warning');
+      return;
+    }
+    var n = libraryVisibleIds.length;
+    var links = packSongLinks(libraryVisibleIds.map(buildSongPayload));
+    var tooLong = links.some(function (l) { return l.url.length > SHARE_URL_WARN_LENGTH; });
+    var songsLabel = n + (n === 1 ? ' song' : ' songs');
+    if (links.length === 1) {
+      copyToClipboard(links[0].url);
+      if (tooLong) {
+        showToast('Link copied! Warning: URL is very long (' + links[0].url.length + ' chars) and may not work everywhere.', 'warning');
+      } else {
+        showToast('Link to ' + songsLabel + ' copied to clipboard!');
+      }
+      return;
+    }
+    var text = links.map(function (l, i) {
+      return 'YTLooperEx songs \u2013 part ' + (i + 1) + ' of ' + links.length +
+        ' (' + l.count + (l.count === 1 ? ' song' : ' songs') + ')\n' + l.url;
+    }).join('\n\n');
+    copyToClipboard(text);
+    showToast('Copied ' + links.length + ' links for ' + songsLabel + ' (too many for one link)', tooLong ? 'warning' : null);
+  }
+
+  function importSongsFromLink(params) {
+    var d = params.get('d');
+    var part = params.get('p');
+    if (!d) return;
+    if (typeof LZString === 'undefined') {
+      urlError.textContent = 'Song link could not be loaded (compression library missing).';
+      return;
+    }
+    try {
+      var json = LZString.decompressFromEncodedURIComponent(d);
+      var data = json ? JSON.parse(json) : null;
+      var list = data && Array.isArray(data.l) ? data.l : [];
+      var songs = list.map(function (s) {
+        if (!s || typeof s.i !== 'string' || !/^[a-zA-Z0-9_-]{11}$/.test(s.i)) return null;
+        return {
+          id: s.i,
+          title: typeof s.t === 'string' ? s.t.trim().slice(0, SHARED_TITLE_LENGTH) : '',
+          titleSource: 'shared',
+          tags: normalizeTagList(s.g),
+          sections: fromCompactSections(s.s)
+        };
+      }).filter(Boolean);
+      if (!songs.length) {
+        urlError.textContent = 'Song link contains no valid songs.';
+        return;
+      }
+      var label = 'Shared songs';
+      if (part && /^\d+-\d+$/.test(part)) label += ' (part ' + part.replace('-', ' of ') + ')';
+      startSongImport(songs, label);
+    } catch (err) {
+      urlError.textContent = 'Could not read the shared songs link.';
+    }
+  }
+
+  // ---- Library Backup / Restore ----
+
+  function backupLibrary() {
+    var lib = loadLibrary();
+    var songs = getLibraryItems().map(function (it) {
+      var e = lib[it.id] || {};
+      return {
+        id: it.id,
+        title: e.title || '',
+        titleSource: e.titleSource || 'youtube',
+        status: it.status,
+        lastOpened: it.lastOpened,
+        tags: it.tags,
+        sections: readStoredSections(it.id)
+      };
+    });
+    var data = {
+      format: BACKUP_FORMAT,
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      songs: songs,
+      ideas: ideas
+    };
+    var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'ytlooperex-backup-' + formatIdeaDate(Date.now()) + '.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('Backup downloaded (' + songs.length + (songs.length === 1 ? ' song' : ' songs') + ')');
+  }
+
+  function validBackupSections(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter(function (s) {
+      return s && typeof s.name === 'string' &&
+        typeof s.startTime === 'number' && typeof s.endTime === 'number' &&
+        s.endTime > s.startTime;
+    }).map(function (s) {
+      return {
+        id: newSectionId(),
+        name: s.name,
+        startTime: s.startTime,
+        endTime: s.endTime,
+        speed: typeof s.speed === 'number' ? s.speed : 1,
+        done: !!s.done
+      };
+    });
+  }
+
+  function restoreLibrary(file) {
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function (e) {
+      var data;
+      try {
+        data = JSON.parse(e.target.result);
+      } catch (err) {
+        showToast('Could not read the backup file', 'warning');
+        return;
+      }
+      if (!data || data.format !== BACKUP_FORMAT || !Array.isArray(data.songs)) {
+        showToast('Not a YTLooperEx backup file', 'warning');
+        return;
+      }
+      var songs = data.songs.map(function (s) {
+        if (!s || typeof s.id !== 'string' || !/^[a-zA-Z0-9_-]{11}$/.test(s.id)) return null;
+        return {
+          id: s.id,
+          title: typeof s.title === 'string' ? s.title : '',
+          titleSource: ['youtube', 'custom', 'shared'].indexOf(s.titleSource) !== -1 ? s.titleSource : 'youtube',
+          status: STATUS_LABELS[s.status] ? s.status : 'learn',
+          lastOpened: typeof s.lastOpened === 'number' ? s.lastOpened : 0,
+          tags: normalizeTagList(s.tags),
+          sections: validBackupSections(s.sections),
+          full: true // carries status, progress and full title
+        };
+      }).filter(Boolean);
+
+      // Ideas: add any not already on this device
+      var addedIdeas = 0;
+      (Array.isArray(data.ideas) ? data.ideas : []).forEach(function (idea) {
+        if (!idea || typeof idea.text !== 'string') return;
+        if (ideas.some(function (i) { return i.id === idea.id || (i.text === idea.text && i.createdAt === idea.createdAt); })) return;
+        ideas.push({
+          id: typeof idea.id === 'string' ? idea.id : Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          text: idea.text,
+          createdAt: typeof idea.createdAt === 'number' ? idea.createdAt : Date.now()
+        });
+        addedIdeas++;
+      });
+      if (addedIdeas) saveIdeas();
+
+      startSongImport(songs, 'Restore backup', addedIdeas);
+    };
+    reader.readAsText(file);
+  }
+
+  // ---- Song Import (shared links and backups) ----
+  // Each song: { id, title, titleSource, tags, sections, [full, status, lastOpened] }
+  // Songs not on this device are added; for songs already here the user picks
+  // Merge / Replace / Skip, optionally for all remaining songs.
+
+  function startSongImport(songs, heading, addedIdeas) {
+    songImportQueue = songs.slice();
+    songImportApplyAll = null;
+    songImportStats = { added: 0, merged: 0, replaced: 0, skipped: 0, ideas: addedIdeas || 0 };
+    songImportHeading.textContent = heading;
+    processSongImportQueue();
+  }
+
+  function songExists(id) {
+    return !!loadLibrary()[id] || readStoredSections(id).length > 0;
+  }
+
+  function processSongImportQueue() {
+    while (songImportQueue.length) {
+      var song = songImportQueue[0];
+      if (!songExists(song.id)) {
+        applySongImport(songImportQueue.shift(), 'add');
+      } else if (songImportApplyAll) {
+        applySongImport(songImportQueue.shift(), songImportApplyAll);
+      } else {
+        showSongImportPrompt(song);
+        return;
+      }
+    }
+    finishSongImport();
+  }
+
+  function pluralize(n, word) {
+    return n + ' ' + word + (n === 1 ? '' : 's');
+  }
+
+  function showSongImportPrompt(song) {
+    var e = loadLibrary()[song.id] || {};
+    var mySections = readStoredSections(song.id).length;
+    var myTags = normalizeTagList(e.tags);
+    var name = e.title || song.title || song.id;
+    var mine = pluralize(mySections, 'section') + (myTags.length ? ', tags: ' + myTags.join(', ') : '');
+    var theirs = pluralize(song.sections.length, 'section') + (song.tags.length ? ', tags: ' + song.tags.join(', ') : '');
+    songImportMessage.textContent =
+      'You already have "' + name + '" (' + mine + '). The incoming copy has ' + theirs + '. ' +
+      'Merge keeps yours and adds anything new. Replace swaps your sections and tags for the incoming ones' +
+      (song.full ? ' (and restores the backed-up title, status and progress).' : '.');
+    var otherConflicts = songImportQueue.slice(1).filter(function (s) { return songExists(s.id); }).length;
+    songImportApplyAllCheckbox.checked = false;
+    songImportApplyAllLabel.hidden = otherConflicts === 0;
+    songImportApplyAllText.textContent = 'Do the same for the other ' + pluralize(otherConflicts, 'song') + ' I already have';
+    songImportModal.hidden = false;
+  }
+
+  function resolveSongImport(choice) {
+    if (!songImportQueue.length) return;
+    if (songImportApplyAllCheckbox.checked) songImportApplyAll = choice;
+    songImportModal.hidden = true;
+    applySongImport(songImportQueue.shift(), choice);
+    processSongImportQueue();
+  }
+
+  function applySongImport(song, mode) {
+    if (mode === 'skip') {
+      songImportStats.skipped++;
+      return;
+    }
+    var existing = loadLibrary()[song.id] || {};
+    var incoming = song.sections.map(function (s) {
+      return Object.assign({}, s, { id: newSectionId() });
+    });
+    var list;
+    var patch;
+    if (mode === 'merge') {
+      list = mergeSectionLists(readStoredSections(song.id), incoming);
+      patch = { tags: (existing.tags || []).concat(song.tags) };
+      if (!existing.title && song.title) {
+        patch.title = song.title;
+        patch.titleSource = song.titleSource;
+      }
+      if (song.full && song.lastOpened > (existing.lastOpened || 0)) patch.lastOpened = song.lastOpened;
+      songImportStats.merged++;
+    } else {
+      // 'add' or 'replace'
+      list = incoming;
+      patch = { tags: song.tags };
+      // A shared link's short title never replaces a title you already have
+      if (song.title && (song.full || !existing.title)) {
+        patch.title = song.title;
+        patch.titleSource = song.titleSource;
+      }
+      if (song.full) {
+        patch.status = song.status;
+        patch.lastOpened = song.lastOpened;
+      }
+      songImportStats[mode === 'add' ? 'added' : 'replaced']++;
+    }
+    if (list.length || mode !== 'add') writeStoredSections(song.id, list);
+    updateLibraryEntry(song.id, patch);
+    if (song.id === currentVideoId) {
+      loadSections();
+      renderVideoTags();
+      videoStatusSelect.value = loadLibrary()[song.id].status;
+    }
+  }
+
+  function finishSongImport() {
+    var s = songImportStats;
+    var parts = [];
+    if (s.added) parts.push(s.added + ' added');
+    if (s.merged) parts.push(s.merged + ' merged');
+    if (s.replaced) parts.push(s.replaced + ' replaced');
+    if (s.skipped) parts.push(s.skipped + ' skipped');
+    if (s.ideas) parts.push(pluralize(s.ideas, 'idea') + ' added');
+    showToast(parts.length ? 'Import done: ' + parts.join(', ') : 'Nothing to import');
+    openLibraryModal();
   }
 
   function initLibrary() {
@@ -1713,6 +2422,20 @@
     videoStatusSelect.addEventListener('change', function () {
       if (currentVideoId) updateLibraryEntry(currentVideoId, { status: videoStatusSelect.value });
     });
+    renameTitleBtn.addEventListener('click', renameCurrentSong);
+    videoTitleEl.addEventListener('dblclick', renameCurrentSong);
+    shareSongsBtn.addEventListener('click', shareShownSongs);
+    backupLibraryBtn.addEventListener('click', backupLibrary);
+    restoreLibraryBtn.addEventListener('click', function () { restoreFileInput.click(); });
+    restoreFileInput.addEventListener('change', function () {
+      if (restoreFileInput.files.length > 0) {
+        restoreLibrary(restoreFileInput.files[0]);
+        restoreFileInput.value = '';
+      }
+    });
+    songImportMergeBtn.addEventListener('click', function () { resolveSongImport('merge'); });
+    songImportReplaceBtn.addEventListener('click', function () { resolveSongImport('replace'); });
+    songImportSkipBtn.addEventListener('click', function () { resolveSongImport('skip'); });
   }
 
   // ---- Ideas Notepad ----
@@ -2044,6 +2767,8 @@
     // Close modals on Escape
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
+        // The song import prompt needs an explicit choice
+        if (!songImportModal.hidden) return;
         if (!ideasModal.hidden) {
           closeIdeasModal();
         }
@@ -2129,6 +2854,12 @@
 
     // Load from URL hash if present
     loadFromHash();
+
+    // A share link pasted into an already-open tab only changes the hash (no reload)
+    window.addEventListener('hashchange', function () {
+      var hash = window.location.hash.replace('#', '');
+      if (hash.indexOf(SONGS_HASH + '?') === 0 || hash.indexOf('?s=') !== -1) loadFromHash();
+    });
 
     // Render initial speed buttons
     renderSpeedButtons();

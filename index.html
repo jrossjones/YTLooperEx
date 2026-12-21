@@ -9,12 +9,12 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="style.css?v=16">
+  <link rel="stylesheet" href="style.css?v=17">
 </head>
 <body>
   <!-- Header -->
   <header class="header">
-    <h1 class="logo">YTLooperEx <span class="app-version">v1.2.0</span></h1>
+    <h1 class="logo">YTLooperEx <span class="app-version">v1.3.0</span></h1>
     <div class="header-actions">
       <button id="library-btn" class="icon-btn" title="My songs (P)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -44,12 +44,19 @@
     <!-- Current Video Title -->
     <div id="video-title-row" class="video-title-row" hidden>
       <h2 id="video-title" class="video-title"></h2>
+      <button id="rename-title-btn" class="icon-btn rename-title-btn" title="Rename song (clear the name to use the YouTube title)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/>
+        </svg>
+      </button>
       <select id="video-status-select" class="status-select" title="Song status">
         <option value="learn">To learn</option>
         <option value="wip">WIP</option>
         <option value="done">Done</option>
       </select>
     </div>
+    <div id="video-tags-row" class="tag-editor video-tags-row" hidden></div>
+    <datalist id="tag-suggestions"></datalist>
 
     <!-- URL Input -->
     <section class="url-input-area">
@@ -215,7 +222,7 @@
     <!-- Section Playlist -->
     <section class="sections-panel" id="sections-panel">
       <div class="sections-header">
-        <h2>Saved Sections</h2>
+        <h2>Saved Sections <span id="sections-progress" class="sections-progress"></span></h2>
         <div class="sections-actions">
           <button id="share-btn" class="small-btn" title="Copy shareable link" disabled>Share</button>
           <button id="import-btn" class="small-btn" title="Import sections from JSON">Import</button>
@@ -354,8 +361,16 @@
         <button class="filter-chip" data-filter="wip">WIP</button>
         <button class="filter-chip" data-filter="done">Done</button>
       </div>
+      <div class="library-filters library-tag-filters" id="library-tag-filters"></div>
       <ul id="library-list" class="library-list"></ul>
       <p id="no-library-msg" class="muted-text">No songs on this device yet.</p>
+      <div class="library-actions">
+        <button id="share-songs-btn" class="small-btn" title="Copy a link to the songs currently shown (titles, sections and tags)">Share shown songs</button>
+        <span class="library-actions-spacer"></span>
+        <button id="backup-library-btn" class="small-btn" title="Download all songs, sections, tags, progress and ideas as a file">Backup</button>
+        <button id="restore-library-btn" class="small-btn" title="Restore songs from a backup file">Restore</button>
+        <input type="file" id="restore-file-input" accept=".json" hidden>
+      </div>
     </div>
   </div>
 
@@ -397,8 +412,27 @@
     </div>
   </div>
 
+  <!-- Song Import Conflict Modal (shared song links / backup restore) -->
+  <div id="song-import-modal" class="modal" hidden>
+    <div class="modal-backdrop"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 id="song-import-heading">Import songs</h2>
+      </div>
+      <p id="song-import-message" class="share-modal-message"></p>
+      <label id="song-import-apply-all-label" class="apply-all-label">
+        <input type="checkbox" id="song-import-apply-all"> <span id="song-import-apply-all-text">Apply to all remaining</span>
+      </label>
+      <div class="share-modal-actions">
+        <button id="song-import-merge-btn" class="small-btn primary-btn" title="Keep your data and add anything new">Merge</button>
+        <button id="song-import-replace-btn" class="small-btn" title="Replace your sections and tags with the incoming ones">Replace</button>
+        <button id="song-import-skip-btn" class="small-btn" title="Leave this song unchanged">Skip</button>
+      </div>
+    </div>
+  </div>
+
   <script src="lz-string.min.js"></script>
-  <script src="app.js?v=16"></script>
+  <script src="app.js?v=17"></script>
   <script src="pitch.js?v=1"></script>
   <script src="tuner.js?v=3"></script>
 </body>

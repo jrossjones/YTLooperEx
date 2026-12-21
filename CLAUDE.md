@@ -43,7 +43,12 @@ Then visit `http://localhost:8000`.
 - HTML escaping required for any user-provided text rendered to DOM
 - Keyboard shortcuts are ignored when user is focused on input/textarea/select elements
 - **App version**: shown next to the logo (`.app-version` in `index.html`, semver). Bump minor for features, patch for fixes
-- Song library (title, status, last opened) stored in localStorage key `ytlooper_library`; ideas in `ytlooper_ideas`
+- Song library (title, titleSource, status, last opened, tags) stored in localStorage key `ytlooper_library`; ideas in `ytlooper_ideas`
+    - `titleSource`: `youtube` (refreshed on open), `custom` (user-renamed, never overwritten), `shared` (20-char title from a song link, replaced on first open)
+    - Tags are free text, matched case-insensitively (existing spelling is reused); library tag filter = songs with ANY selected tag, combined with the status filter
+- Sections may carry `done: true` (practised tick). Share links never include ticks; JSON export/backup files do
+- Destructive section changes (delete, Update, share Replace) show an Undo toast (`showUndoToast` + `snapshotSections`) instead of a confirm dialog
+- Song links: `#songs?d=<LZString {v:1,l:[{i,t,g,s}]}>[&p=N-M]`, split into multiple links under 2000 chars. Library backup file format `ytlooperex-backup` (songs incl. status/ticks + ideas). Both import through the per-song Merge/Replace/Skip queue
 - **Cache busting**: When modifying `app.js`, `style.css`, `tuner.js` or `pitch.js`, always bump the `?v=N` query parameter on their `<script>`/`<link>` tags in `index.html` to avoid stale browser caches
 
 ## Key Architecture
@@ -69,10 +74,11 @@ Then visit `http://localhost:8000`.
 - [x] Add send link
 - [ ] Add store song and playlists
     - [x] "My Songs" library with To learn / WIP / Done status (v1.1.0)
-    - [ ] sub-playlists / tags (e.g. Fingerstyle, Christmas songs)
-    - [ ] share an entire playlist via URL. Options:
-        - single URL with all songs + sections (LZString) — imports the playlist itself, but long playlists may exceed URL limits (share links already warn at 2000 chars)
-        - copy a list of per-song share links ("Title – URL" per line) — reuses existing share/import, no length issue, but recipient opens each link and playlist name/statuses aren't transferred
+    - [x] tags instead of sub-playlists (e.g. Fingerstyle, Christmas songs) (v1.3.0)
+    - [x] share shown songs via link(s), auto-split under 2000 chars; library backup/restore file (v1.3.0)
+    - [x] per-section practised tick + "8/10 sections done" in My Songs (v1.3.0)
+    - [x] undo for section delete / update (v1.3.0)
+    - [x] rename song title (v1.3.0)
 - [ ] Check out features from tux guitar
 - [ ] Add help menu
 - [ ] Add an example demo
